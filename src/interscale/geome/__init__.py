@@ -6,7 +6,7 @@ here depends on InterScale's config, models or masking.
 
 from .data import GroupDataset
 from .datamodule import EpochCallback, GroupDataModule, item_generator
-from .io import GroupedAnnData, read_lazy, write_grouped
+from .io import GroupedAnnData, read_obs_eager_matrices_lazy, write_grouped
 
 __all__ = [
     "EpochCallback",
@@ -14,6 +14,6 @@ __all__ = [
     "GroupDataset",
     "GroupedAnnData",
     "item_generator",
-    "read_lazy",
+    "read_obs_eager_matrices_lazy",
     "write_grouped",
 ]

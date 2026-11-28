@@ -306,7 +306,7 @@ class _ZarrCSR:
         return [(int(self.indptr[a]), int(self.indptr[b])) for a, b in spans]
 
 
-def read_lazy(path: str | os.PathLike) -> AnnData:
+def read_obs_eager_matrices_lazy(path: str | os.PathLike) -> AnnData:
     """Open a grouped ``.zarr`` AnnData with the small parts in memory and the matrices lazy.
 
     ``obs``, ``var``, ``uns`` and ``obsm`` are read into memory -- pandas, dicts and numpy, as
@@ -316,10 +316,10 @@ def read_lazy(path: str | os.PathLike) -> AnnData:
     :class:`GroupedAnnData` / :class:`~interscale.geome.data.GroupDataset` read its matrices from the
     zarr arrays directly -- as fast as passing the path -- rather than through dask.
     """
-    from anndata.experimental import read_lazy as anndata_read_lazy
+    from anndata.experimental import read_lazy
 
     group = zarr.open_group(path, mode="r")
-    lazy = anndata_read_lazy(group)
+    lazy = read_lazy(group)
     uns = read_elem(group["uns"])
     uns["geome"]["store"] = str(Path(path).resolve())
     return AnnData(
@@ -339,7 +339,7 @@ class GroupedAnnData:
     Parameters
     ----------
     source
-        A ``.zarr`` path or an AnnData from :func:`read_lazy`: matrices are read from the zarr arrays
+        A ``.zarr`` path or an AnnData from :func:`read_obs_eager_matrices_lazy`: matrices are read from the zarr arrays
         directly, each array once per batch. Any other AnnData object -- in memory, backed (``.h5ad``,
         where anndata keeps only ``X`` on disk) or from anndata's own ``read_lazy`` (slow: every
         slice goes through dask) -- is sliced.
@@ -353,7 +353,7 @@ class GroupedAnnData:
             self.var_names = list(map(str, source.var_names))
             # anndata's read_lazy keeps even uns arrays lazy (dask): materialise the small metadata
             meta = {k: v.compute() if hasattr(v, "compute") else v for k, v in source.uns["geome"].items()}
-            if meta.get("store"):  # from read_lazy: read the matrices from the store itself
+            if meta.get("store"):  # from read_obs_eager_matrices_lazy: read the matrices from the store itself
                 self.group = zarr.open_group(meta["store"], mode="r")
             else:
                 self.adata = source
