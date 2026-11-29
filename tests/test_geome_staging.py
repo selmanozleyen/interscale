@@ -10,7 +10,15 @@ from anndata.acc import A
 from anndata.experimental import read_lazy as anndata_read_lazy
 
 from interscale.data import ZarrGraphDataset, write_graph_store
-from interscale.geome import GroupDataModule, GroupDataset, item_generator, read_obs_eager_matrices_lazy, write_grouped
+from interscale.geome import (
+    GroupDataModule,
+    GroupDataset,
+    groupby,
+    item_generator,
+    layout,
+    read_obs_eager_matrices_lazy,
+    write_sorted,
+)
 from interscale.geome.io import GroupedAnnData
 
 
@@ -19,10 +27,10 @@ def _neighbors(cfg):
 
 
 def _write(adata, cfg, path, x="X", **kwargs):
-    return write_grouped(
+    return write_sorted(
         adata,
         path,
-        groupby="sample",
+        by="sample",
         split_key="split",
         neighbors=_neighbors(cfg),
         matrices=(x,),
@@ -153,12 +161,12 @@ def test_accessors_dotted_strings_and_paths_name_the_same_field(spellings, path)
 
 def test_every_spelling_gives_the_same_graphs(make_cfg, make_spatial_adata, tmp_path):
     cfg = make_cfg()
-    by_accessor = write_grouped(
-        make_spatial_adata(sparse=True), tmp_path / "a.zarr", groupby=A.obs["sample"], split_key="obs.split",
+    by_accessor = write_sorted(
+        make_spatial_adata(sparse=True), tmp_path / "a.zarr", by=A.obs["sample"], split_key="obs.split",
         neighbors=_neighbors(cfg), matrices=[A.layers["log1p"]], obs=[A.obs["ct"]], obsm=[A.obsm["latent"]],
     )  # fmt: skip
-    by_path = write_grouped(
-        make_spatial_adata(sparse=True), tmp_path / "p.zarr", groupby="obs/sample", split_key="split",
+    by_path = write_sorted(
+        make_spatial_adata(sparse=True), tmp_path / "p.zarr", by="obs/sample", split_key="split",
         neighbors=_neighbors(cfg), matrices=["layers/log1p"], obs=["ct"], obsm=["obsm/latent"],
     )  # fmt: skip
     datasets = [
@@ -171,3 +179,82 @@ def test_every_spelling_gives_the_same_graphs(make_cfg, make_spatial_adata, tmp_
         for a, b in zip(reference, dataset.__getitems__(range(len(dataset))), strict=True):
             for key in ("x", "edge_index", "y", "source_row", "emb"):
                 assert torch.equal(a[key], b[key]), key
+
+
+def _with_connectivities(adata, cfg):
+    import squidpy as sq
+
+    sq.gr.spatial_neighbors(adata, library_key="sample", **_neighbors(cfg))
+    return adata
+
+
+def test_groupby_yields_split_name_and_rows_per_group(make_spatial_adata):
+    adata = make_spatial_adata()
+    found = list(groupby(adata, "sample", "split"))
+
+    assert [(s, n) for s, n, _ in found] == [
+        ("train", "s1"),
+        ("train", "s2"),
+        ("train", "s3"),
+        ("val", "s4"),
+        ("test", "s5"),
+    ]
+    for _, name, rows in found:
+        assert (adata.obs["sample"].to_numpy()[rows] == name).all() and (np.diff(rows) > 0).all()
+    assert [n for _, n, _ in adata.geome.groupby(A.obs["sample"])] == ["s1", "s2", "s3", "s4", "s5"]
+
+
+def test_an_unsorted_anndata_gives_the_same_graphs_as_its_sorted_copy(make_cfg, make_spatial_adata, tmp_path):
+    cfg = make_cfg()
+    sorted_path = _write(make_spatial_adata(sparse=True), cfg, tmp_path / "g.zarr")
+    adata = _with_connectivities(make_spatial_adata(sparse=True), cfg)
+
+    for split in ("train", "val", "test"):
+        reference = GroupDataset(sorted_path, y="ct", split=split)
+        dataset = adata.geome.dataset(by="sample", split_key="split", y="ct", split=split)
+        assert len(reference) == len(dataset)
+        for a, b in zip(reference.__getitems__(range(len(reference))), dataset.__getitems__(range(len(dataset)))):
+            for key in ("x", "edge_index", "y", "source_row"):
+                assert torch.equal(a[key], b[key]), (split, key)
+
+
+def test_an_unsorted_anndata_needs_by_and_its_connectivities(make_spatial_adata):
+    adata = make_spatial_adata()
+    with pytest.raises(ValueError, match="pass `by`"):
+        GroupDataset(adata)
+    with pytest.raises(ValueError, match="spatial_neighbors"):
+        GroupDataset(adata, by="sample")
+
+
+def test_layout_reports_sorted_stores_as_fine_and_warns_about_slow_sources(make_cfg, make_spatial_adata, tmp_path):
+    cfg = make_cfg()
+    path = _write(make_spatial_adata(), cfg, tmp_path / "g.zarr")
+    fine = layout(path)
+    assert (fine.backing, fine.contiguous, fine.max_runs, fine.warnings) == ("zarr store", True, 1, [])
+    assert read_obs_eager_matrices_lazy(path).geome.layout().warnings == []
+
+    adata = _with_connectivities(make_spatial_adata(), cfg)
+    in_memory = adata.geome.layout("sample", "split")
+    assert in_memory.backing == "in memory" and not in_memory.contiguous
+    assert in_memory.warnings == []  # scattered rows cost nothing in memory
+
+    adata.write_h5ad(tmp_path / "u.h5ad")
+    backed = layout(tmp_path / "u.h5ad", "sample", "split")
+    assert backed.backing == "backed" and len(backed.warnings) == 2  # scattered, and layers/obsp in memory
+    with pytest.warns(UserWarning, match="write_sorted"):
+        GroupDataset(tmp_path / "u.h5ad", by="sample", split_key="split")
+
+    lazy = layout(anndata_read_lazy(zarr.open_group(path, mode="r")))
+    assert lazy.backing == "lazy (dask)" and lazy.contiguous and len(lazy.warnings) == 1
+
+
+def test_namespace_writes_and_reads_like_the_functions(make_cfg, make_spatial_adata, tmp_path):
+    cfg = make_cfg()
+    a = _write(make_spatial_adata(), cfg, tmp_path / "a.zarr")
+    b = make_spatial_adata().geome.write_sorted(
+        tmp_path / "b.zarr", by="sample", split_key="split", neighbors=_neighbors(cfg), obs=("ct",)
+    )
+    for x, y in zip(GroupDataset(a, y="ct"), ad.read_zarr(b).geome.dataset(y="ct"), strict=True):
+        assert torch.equal(x.x, y.x) and torch.equal(x.edge_index, y.edge_index) and torch.equal(x.y, y.y)
+    dm = ad.read_zarr(b).geome.datamodule(y="ct", batch_size=2)
+    assert {s: len(d) for s, d in dm.datasets.items()} == {"train": 3, "val": 1, "test": 1}

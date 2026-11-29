@@ -119,6 +119,8 @@ class GroupDataModule(pl.LightningDataModule):
         ``"auto"`` pins batches when CUDA is available.
     num_workers
         DataLoader worker processes; the default 0 uses the prefetch thread instead.
+    by, split_key
+        How to group an AnnData that :func:`~interscale.geome.io.write_sorted` did not write.
     """
 
     def __init__(
@@ -133,9 +135,11 @@ class GroupDataModule(pl.LightningDataModule):
         prefetch: int = 2,
         pin_memory: bool | str = "auto",
         num_workers: int = 0,
+        by: Field | None = None,
+        split_key: Field | None = None,
     ):
         super().__init__()
-        reader = source if isinstance(source, GroupedAnnData) else GroupedAnnData(source)
+        reader = source if isinstance(source, GroupedAnnData) else GroupedAnnData(source, by=by, split_key=split_key)
         present = [s for s in SPLITS if (reader.groups["split"] == s).any()]
         self.datasets = {s: GroupDataset(reader, x=x, y=y, extra=extra, split=s) for s in present}
         self._wrapped = {s: _Transformed(ds, transform, s) for s, ds in self.datasets.items()}
