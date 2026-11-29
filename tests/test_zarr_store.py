@@ -251,3 +251,21 @@ def test_segmentation_noise_builds_the_store_from_memory(make_cfg, make_spatial_
     load_graph_datasets(cfg)
 
     assert loaded == [1]
+
+
+def test_a_split_missing_a_class_keeps_the_full_one_hot_width(make_cfg, make_spatial_adata, tmp_path):
+    """AnnData subsets drop unused categories; y must still have one column per class in every split."""
+    adata = make_spatial_adata()
+    in_val = (adata.obs["split"] == "val").to_numpy()
+    adata.obs["ct"] = adata.obs["ct"].astype(str)
+    adata.obs.loc[in_val & (adata.obs["ct"] == "C").to_numpy(), "ct"] = "A"
+    adata.obs["ct"] = adata.obs["ct"].astype("category")
+    assert "C" not in set(adata.obs.loc[in_val, "ct"]) and adata.obs["ct"].cat.categories.tolist() == ["A", "B", "C"]
+    cfg = make_cfg()
+
+    memory = build_graph_datasets(adata.copy(), cfg)
+    store = open_graph_store(write_graph_store(adata.copy(), cfg, tmp_path / "g.zarr"), cfg)
+
+    for dataset in memory:
+        assert all(dataset[i].y.shape[1] == 3 for i in range(len(dataset)))
+    _assert_same_graphs(store, memory)

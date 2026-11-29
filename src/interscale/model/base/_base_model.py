@@ -9,7 +9,7 @@ from anndata import AnnData
 from yacs.config import CfgNode as CN
 
 from interscale.data import GraphDataset
-from interscale.tl.geome_utils import prepare_a2d_dataset
+from interscale.tl.geome_utils import graphs, prepare_a2d_dataset
 from interscale.tl.utils import get_model_filename_prefix
 
 logger = logging.getLogger(__name__)
@@ -119,8 +119,7 @@ class BaseModel(ABC):
         if adata.is_view:
             adata._init_as_actual(adata.copy())
         adata.obs_names = [str(i) for i in range(1, adata.n_obs + 1)]
-        graphs, _ = prepare_a2d_dataset(self._cfg)(adata)
-        return adata, graphs
+        return adata, graphs(prepare_a2d_dataset(self._cfg)(adata))
 
     def save_evaluation_results(
         self,
