@@ -4,8 +4,7 @@ from pathlib import Path
 
 from interscale.config import load_config
 from interscale.config.cli import add_config_args, print_registry, resolve_cfg_from_args
-from interscale.data import load_graph_datasets
-from interscale.geome_dataloader import GraphAnnDataModule
+from interscale.data import GraphDataModule, load_graph_datasets
 from interscale.model import MODEL_CLASSES
 from interscale.tl import set_full_reproducibility
 
@@ -21,7 +20,7 @@ def build_run(cfg, model_type: str):
     datasets = load_graph_datasets(cfg)
     set_full_reproducibility(cfg.optim.seed)  # so the initial weights depend only on optim.seed
     model = MODEL_CLASSES[model_type](datasets[0], cfg=cfg)
-    return model, GraphAnnDataModule.from_cfg(datasets, cfg)
+    return model, GraphDataModule.from_cfg(datasets, cfg)
 
 
 def main(cfg, model_type):

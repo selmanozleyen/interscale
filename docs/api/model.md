@@ -56,7 +56,7 @@ write_graph_store("data.h5ad", cfg, "graphs.zarr", drop_zero_expression=True)
 datasets = open_graph_store("graphs.zarr", cfg)  # same contract as build_graph_datasets
 ```
 
-From the command line, set `dataset.graph_store` to a directory and `main.py` does both steps.
+From the command line, set `dataset.graph_store_dir` to a directory and `main.py` does both steps.
 
 ### InterScale module
 
@@ -119,7 +119,7 @@ import anndata as ad
 import interscale
 from interscale.config import load_config
 from interscale.data import build_graph_datasets
-from interscale.geome_dataloader import GraphAnnDataModule
+from interscale.data import GraphDataModule
 
 # Load your model and training configurations
 cfg = load_config(cfg_path)
@@ -131,7 +131,7 @@ datasets = build_graph_datasets(adata, cfg)
 # The model reads its input/output sizes and class names from the training split
 model = interscale.model.CombinedModel(datasets[0], cfg=cfg)
 
-dm = GraphAnnDataModule.from_cfg(datasets, cfg)
+dm = GraphDataModule.from_cfg(datasets, cfg)
 
 # Train the model
 model.train(max_epochs=20, datamodule=dm, early_stopping=True, wandb_use=False)

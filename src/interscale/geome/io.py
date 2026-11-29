@@ -98,13 +98,13 @@ def _column(field: Field) -> str:
     return path.split("/", 1)[1]
 
 
-def _groups(obs: pd.DataFrame, groupby: str, split: str | None, keep: np.ndarray):
+def _groups(obs: pd.DataFrame, groupby: str, split_key: str | None, keep: np.ndarray):
     """``(split, group name, ascending rows)`` per group, ordered by split then category."""
     codes = obs[groupby].astype("category").cat.codes.to_numpy()
     names = obs[groupby].astype("category").cat.categories
-    splits = obs[split].astype(str).to_numpy() if split else None
-    for split_name in SPLITS if split else (None,):
-        sel = keep & (codes >= 0) & (splits == split_name if split else True)
+    splits = obs[split_key].astype(str).to_numpy() if split_key else None
+    for split_name in SPLITS if split_key else (None,):
+        sel = keep & (codes >= 0) & (splits == split_name if split_key else True)
         rows = np.flatnonzero(sel)
         rows = rows[np.argsort(codes[rows], kind="stable")]
         for g in np.split(rows, np.flatnonzero(np.diff(codes[rows])) + 1):
@@ -156,7 +156,7 @@ def write_grouped(
     *,
     groupby: str,
     neighbors: dict,
-    split: str | None = None,
+    split_key: Field | None = None,
     matrices: Sequence[str] = ("X",),
     obs: Sequence[str] = (),
     obsm: Sequence[str] = (),
@@ -181,13 +181,13 @@ def write_grouped(
         ``obs`` column; each category becomes a group, i.e. one graph.
     neighbors
         :func:`squidpy.gr.spatial_neighbors` keyword arguments, applied to each group's coordinates.
-    split
+    split_key
         Optional ``obs`` column with ``train``/``val``/``test``; groups are ordered by it first, and a
         group is the rows of one category within one split.
     matrices
         Matrices to keep: ``"X"`` and/or ``"layers/<name>"``.
     obs, obsm
-        ``obs`` columns (beyond ``groupby``/``split``) and ``obsm`` keys (beyond ``spatial``) to keep.
+        ``obs`` columns (beyond ``groupby``/``split_key``) and ``obsm`` keys (beyond ``spatial``) to keep.
     row_filter
         ``"nonzero"`` drops cells whose ``X`` row sums to zero (computed in chunks), or a boolean mask.
     chunk_rows, shard_rows
@@ -212,8 +212,8 @@ def write_grouped(
         if row_filter is None
         else np.asarray(row_filter, bool)
     )
-    groupby, split = _column(groupby), (_column(split) if split else None)
-    groups = list(_groups(src.obs, groupby, split, keep))
+    groupby, split_key = _column(groupby), (_column(split_key) if split_key else None)
+    groups = list(_groups(src.obs, groupby, split_key, keep))
     order = np.concatenate([rows for *_, rows in groups])
     n = len(order)
     group_ptr = np.r_[0, np.cumsum([len(rows) for *_, rows in groups])]
@@ -222,7 +222,7 @@ def write_grouped(
     try:
         root = zarr.open_group(tmp, mode="w")
         root.attrs.update({"encoding-type": "anndata", "encoding-version": "0.1.0"})
-        columns = list(dict.fromkeys([_column(groupby), *([_column(split)] if split else []), *map(_column, obs)]))
+        columns = list(dict.fromkeys([groupby, *([split_key] if split_key else []), *map(_column, obs)]))
         obs_out = src.obs.iloc[order][columns].copy()
         obs_out["source_row"] = order
         write_elem(root, "obs", obs_out)
@@ -274,7 +274,7 @@ def write_grouped(
                 "geome": {
                     "format_version": FORMAT_VERSION,
                     "groupby": groupby,
-                    "split": split or "",
+                    "split_key": split_key or "",
                     "group_ptr": group_ptr.astype(np.int64),
                     "group_names": np.asarray([name for _, name, _ in groups], dtype=object),
                     "group_split": np.asarray([s or "" for s, _, _ in groups], dtype=object),

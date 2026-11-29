@@ -53,17 +53,6 @@ class PostWarmupEarlyStopping(EarlyStopping):
         return trainer.current_epoch < self.start_epoch or super()._should_skip_check(trainer)
 
 
-class NodeMaskResampleCallback(Callback):
-    """Advances the training-mask epoch (see :class:`interscale.data.MaskedGraphDataset`).
-
-    Without it the same nodes are masked for the whole run. Lightning calls this hook before it
-    creates the epoch's train iterator.
-    """
-
-    def on_train_epoch_start(self, trainer, pl_module):
-        trainer.datamodule.set_epoch(trainer.current_epoch)
-
-
 class MetricsHistory(Callback):
     def __init__(self):
         super().__init__()

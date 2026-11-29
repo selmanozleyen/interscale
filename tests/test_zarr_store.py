@@ -9,6 +9,7 @@ import torch
 from torch_geometric.loader import DataLoader
 
 from interscale.data import (
+    GraphDataModule,
     ZarrGraphDataset,
     _build,
     build_graph_datasets,
@@ -17,7 +18,6 @@ from interscale.data import (
     open_graph_store,
     write_graph_store,
 )
-from interscale.geome_dataloader import GraphAnnDataModule
 from interscale.model.local_model import LocalModel
 from interscale.tl import remove_zero_expression_cells
 
@@ -233,11 +233,11 @@ def test_load_graph_datasets_trains_out_of_core(make_cfg, make_spatial_adata, tm
 
     datasets = load_graph_datasets(cfg)
     monkeypatch.setattr(_build, "write_graph_store", lambda *a, **k: pytest.fail("rebuilt an existing store"))
-    assert load_graph_datasets(cfg)[0].path == datasets[0].path == graph_store_path(cfg.dataset.graph_store, cfg)
+    assert load_graph_datasets(cfg)[0].path == datasets[0].path == graph_store_path(cfg.dataset.graph_store_dir, cfg)
 
     model = LocalModel(datasets[0], cfg)
     model.train(
-        max_epochs=2, datamodule=GraphAnnDataModule.from_cfg(datasets, cfg, num_workers=0), enable_progress_bar=False
+        max_epochs=2, datamodule=GraphDataModule.from_cfg(datasets, cfg, num_workers=0), enable_progress_bar=False
     )
     assert model.is_trained_
 

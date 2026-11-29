@@ -35,7 +35,7 @@ def test_model_reads_dimensions_and_classes_from_the_dataset(make_cfg, classific
     model = LocalModel(classification_dataset, make_cfg())
 
     assert (model.n_input, model.n_output) == (len(GENES), len(CLASSES))
-    assert model.class_labels == CLASSES
+    assert model.class_names == CLASSES
     assert model.var_names == GENES
     assert model.class_weights is None
 
@@ -44,7 +44,7 @@ def test_regression_model_outputs_every_gene(make_cfg, make_graph):
     model = LocalModel(InMemoryGraphDataset([make_graph(4)], var_names=GENES), make_cfg(task="regression"))
 
     assert model.n_input == model.n_output == len(GENES)
-    assert model.class_labels is None
+    assert model.class_names is None
 
 
 def test_classification_needs_class_names(make_cfg, make_graph):
@@ -135,7 +135,7 @@ def test_save_load_round_trip_and_metadata_check(make_cfg, classification_datase
     graphs = classification_dataset.data_list
     with pytest.raises(ValueError, match="var_names"):
         LocalModel.load(cfg.model.save, InMemoryGraphDataset(graphs, GENES[::-1], CLASSES), cfg)
-    with pytest.raises(ValueError, match="class_labels"):
+    with pytest.raises(ValueError, match="class_names"):
         LocalModel.load(cfg.model.save, InMemoryGraphDataset(graphs, GENES, ["A", "C", "B"]), cfg)
 
 

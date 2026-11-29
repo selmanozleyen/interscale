@@ -30,7 +30,7 @@ SAVE_KEYS = _SAVE_KEYS_NT()
 # for these, and raises for anything else. See tests/test_global_pca_persistence.py.
 _OPTIONAL_STATE_PREFIXES = ("pca_",)
 # Saved with a checkpoint and checked by `load` against the dataset it is given.
-_CKPT_ATTRS = ("var_names", "class_labels")
+_CKPT_ATTRS = ("var_names", "class_names")
 
 
 class BaseModel(ABC):
@@ -62,11 +62,11 @@ class BaseModel(ABC):
         assert self.prediction_level in ["node", "graph"], "Prediction level must be either 'node' or 'graph'."
 
         self.var_names = list(dataset.var_names)
-        self.class_labels = None
+        self.class_names = None
         if self.prediction_task == "classification":
             if dataset.class_names is None:
                 raise ValueError("A classification model needs a dataset with class_names.")
-            self.class_labels = list(dataset.class_names)
+            self.class_names = list(dataset.class_names)
 
         self.n_input = dataset.num_node_features
         self.n_embed = self._cfg.model.n_embed
@@ -84,7 +84,7 @@ class BaseModel(ABC):
         """Compute ``"balanced"`` class weights over the training units of ``dataset``.
 
         A unit is a cell for ``prediction_level == "node"`` and a graph -- counted by its majority
-        label -- for ``"graph"``. Weights are ordered like :attr:`class_labels`, the column order
+        label -- for ``"graph"``. Weights are ordered like :attr:`class_names`, the column order
         of the one-hot ``data.y``, so index *i* of the returned tensor lines up with logit *i*.
 
         Returns
@@ -92,7 +92,7 @@ class BaseModel(ABC):
         torch.Tensor
             Float32 tensor of per-class weights.
         """
-        classes = self.class_labels
+        classes = self.class_names
         counts = np.asarray(dataset.label_counts(self.prediction_level), dtype=np.float64)
         if (counts == 0).any():
             missing = [c for c, n in zip(classes, counts, strict=True) if n == 0]

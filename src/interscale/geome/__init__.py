@@ -5,11 +5,11 @@ here depends on InterScale's config, models or masking.
 """
 
 from .data import GroupDataset
-from .datamodule import EpochCallback, GroupDataModule, item_generator
+from .datamodule import GroupDataModule, SetEpochCallback, item_generator
 from .io import GroupedAnnData, read_obs_eager_matrices_lazy, write_grouped
 
 __all__ = [
-    "EpochCallback",
+    "SetEpochCallback",
     "GroupDataModule",
     "GroupDataset",
     "GroupedAnnData",

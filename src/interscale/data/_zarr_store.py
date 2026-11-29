@@ -7,7 +7,7 @@ where each graph starts -- the layout PyG's ``InMemoryDataset`` uses in memory, 
       x            [N_total, G]  float32   cells; each graph is one contiguous block of rows
       label        [N_total]     int32     class code per cell (classification only)
       embeddings   [N_total, D]  float32   precomputed embeddings (only if configured)
-      obs_index    [N_total]     int64     row of the cell in the source the store was built from
+      source_row   [N_total]     int64     row of the cell in the source the store was built from
       edge_index   [2, E_total]  int32     node ids local to each graph
       node_ptr     [n_graphs+1]  int64     graph i owns rows node_ptr[i]:node_ptr[i+1]
       edge_ptr     [n_graphs+1]  int64     graph i owns edges edge_ptr[i]:edge_ptr[i+1]
@@ -57,7 +57,7 @@ from interscale.geome._zarr import read_runs as _read_runs
 from interscale.geome._zarr import runs as _runs
 
 #: Bump when the layout or the way graphs are built changes, so old stores stop matching.
-STORE_VERSION = 2
+STORE_VERSION = 3
 SPLITS = ("train", "val", "test")
 
 
@@ -262,7 +262,7 @@ def write_graph_store(
     try:  # from the first write on, any failure removes the temporary store
         root = zarr.open_group(tmp, mode="w")
         x = per_cell("x", n_genes, "float32")
-        obs_index = per_cell("obs_index", 0, "int64")
+        source_row = per_cell("source_row", 0, "int64")
         label = per_cell("label", 0, "int32") if labels is not None else None
         embed = per_cell("embeddings", first.shape[1], "float32") if first is not None else None
         edge_shards = None if shard_rows is None else (2, chunk_edges * (shard_rows // chunk_rows))
@@ -273,7 +273,7 @@ def write_graph_store(
         for split_name, rows in groups:
             stop = node_ptr[-1] + len(rows)
             x.add(src.x(rows))
-            obs_index.add(rows.astype(np.int64))
+            source_row.add(rows.astype(np.int64))
             if label is not None:
                 label.add(labels[rows])
                 class_counts.append(np.bincount(labels[rows], minlength=len(class_names)))
@@ -284,7 +284,7 @@ def write_graph_store(
             node_ptr.append(stop)
             edge_ptr.append(edge_ptr[-1] + graph_edges.shape[1])
             graph_split.append(SPLITS.index(split_name))
-        for appender in (x, obs_index, label, embed, edges):
+        for appender in (x, source_row, label, embed, edges):
             if appender is not None:
                 appender.flush()
 
@@ -377,7 +377,7 @@ class ZarrGraphDataset(GraphDataset):
 
     @property
     def _cell_keys(self) -> list[str]:
-        keys = ["obs_index", "x"]
+        keys = ["source_row", "x"]
         return keys + ["label"] * (self.class_names is not None) + ["embeddings"] * self._has_embeddings
 
     def __getitems__(self, indices: Sequence[int]) -> list[Data]:
@@ -418,16 +418,16 @@ class ZarrGraphDataset(GraphDataset):
         arrays = self.arrays
         return self._graph(edge_index=arrays["edge_index"][:, edges], **{k: arrays[k][rows] for k in self._cell_keys})
 
-    def _graph(self, x, obs_index, edge_index, label=None, embeddings=None) -> Data:
-        obs_index = torch.from_numpy(obs_index)
+    def _graph(self, x, source_row, edge_index, label=None, embeddings=None) -> Data:
+        source_row = torch.from_numpy(source_row)
         data = Data(
             x=torch.from_numpy(x),
             edge_index=torch.from_numpy(edge_index).long(),
-            # not "obs_index": PyG's Batch offsets every attribute named *index* by the node count
-            source_row=obs_index,
+            # not "*_index": PyG's Batch offsets every attribute named *index* by the node count
+            source_row=source_row,
             # The modules read len(obs_names) as the node count; geome stores the 1-based row
             # name as a float, which this reproduces.
-            obs_names=(obs_index + 1).float(),
+            obs_names=(source_row + 1).float(),
         )
         if label is not None:
             data.y = torch.nn.functional.one_hot(torch.from_numpy(label).long(), self.num_classes).float()

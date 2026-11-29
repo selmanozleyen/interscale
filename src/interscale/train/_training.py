@@ -9,11 +9,11 @@ from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.loggers import WandbLogger
 from lightning.pytorch.trainer import seed_everything
 
+from interscale.geome.datamodule import SetEpochCallback
 from interscale.tl.utils import get_model_filename_prefix
 from interscale.train._trainingplans import TrainingPlan
 from interscale.train._utils import (
     MetricsHistory,
-    NodeMaskResampleCallback,
     PostWarmupEarlyStopping,
     PostWarmupModelCheckpoint,
 )
@@ -126,7 +126,8 @@ class NodeMaskingTrainingPlan:
         print("Steps per epoch", steps_per_epoch)
         lr_monitor = LearningRateMonitor(logging_interval="epoch")
         self.history_ = MetricsHistory()
-        mask_resample_callback = NodeMaskResampleCallback() if self._cfg.dataset.mask_percentage > 0 else None
+        # advances the epoch the train masks are drawn for (MaskedGraphDataset)
+        set_epoch_callback = SetEpochCallback() if self._cfg.dataset.mask_percentage > 0 else None
         checkpoint_callback = None
         loss_callback = None
         performance_callback = None
@@ -140,7 +141,7 @@ class NodeMaskingTrainingPlan:
             self._cfg.optim.cross_corr,
             self.batch_size,
             self.class_weights,
-            self.class_labels if self.prediction_task == "classification" else None,
+            self.class_names if self.prediction_task == "classification" else None,
             **plan_kwargs,
             lr_scheduler=self._cfg.optim.lr_scheduler,
             weight_decay=self._cfg.optim.wd,
@@ -218,7 +219,7 @@ class NodeMaskingTrainingPlan:
                 performance_callback,
                 loss_callback,
                 self.history_,
-                mask_resample_callback,
+                set_epoch_callback,
                 checkpoint_callback,
             ]
             if callback is not None

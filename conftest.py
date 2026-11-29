@@ -9,8 +9,7 @@ import torch
 from torch_geometric.data import Data
 
 from interscale.config import load_config
-from interscale.data import InMemoryGraphDataset
-from interscale.geome_dataloader import GraphAnnDataModule
+from interscale.data import GraphDataModule, InMemoryGraphDataset
 
 GENES = [f"g{i}" for i in range(6)]
 CLASSES = ["A", "B", "C"]
@@ -33,11 +32,11 @@ def make_graph():
 def make_datamodule(make_graph):
     """``make_datamodule(**kwargs)``: 3 train / 1 val / 1 test graphs, kwargs to the datamodule."""
 
-    def make(n_features: int = 3, **kwargs) -> GraphAnnDataModule:
+    def make(n_features: int = 3, **kwargs) -> GraphDataModule:
         sizes = [[20, 20, 20], [10], [10]]
         genes = [str(i) for i in range(n_features)]
         datas = [InMemoryGraphDataset([make_graph(n, n_features) for n in split], var_names=genes) for split in sizes]
-        return GraphAnnDataModule(datas, **{"batch_size": 1, "num_workers": 0, **kwargs})
+        return GraphDataModule(datas, **{"batch_size": 1, "num_workers": 0, **kwargs})
 
     return make
 
@@ -57,7 +56,7 @@ def make_cfg(tmp_path):
             "dataset.prediction_task", task,
             "dataset.prediction_level", level,
             "dataset.name", "unit",
-            "dataset.graph_store", str(tmp_path / "stores"),
+            "dataset.graph_store_dir", str(tmp_path / "stores"),
             "optim.loss", loss or ("CrossEntropy" if task == "classification" else "MSELoss"),
             "model.n_embed", 4,
             "model.save", str(tmp_path / "models"),

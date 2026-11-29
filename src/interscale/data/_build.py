@@ -51,13 +51,13 @@ def load_training_adata(cfg: CN) -> AnnData:
 def load_graph_datasets(cfg: CN) -> list:
     """The ``[train, val(, test)]`` contract datasets of a run.
 
-    With ``cfg.dataset.graph_store`` set they come from the store at
+    With ``cfg.dataset.graph_store_dir`` set they come from the store at
     :func:`~interscale.data.graph_store_path`, written on first use straight from ``h5ad_data``
     (segmentation noise needs the AnnData in memory); otherwise they are built in memory.
     """
-    if not cfg.dataset.graph_store:
+    if not cfg.dataset.graph_store_dir:
         return build_graph_datasets(load_training_adata(cfg), cfg)
-    path = graph_store_path(cfg.dataset.graph_store, cfg)
+    path = graph_store_path(cfg.dataset.graph_store_dir, cfg)
     if path.exists():
         print(f"Reusing graph store {path}")
     else:

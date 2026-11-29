@@ -169,7 +169,7 @@ class GroupDataModule(pl.LightningDataModule):
         return self._loader("test", shuffle=False)
 
 
-class EpochCallback(pl.Callback):
+class SetEpochCallback(pl.Callback):
     """Calls ``trainer.datamodule.set_epoch`` at every epoch start, before the epoch's iterator exists."""
 
     def on_train_epoch_start(self, trainer, pl_module):

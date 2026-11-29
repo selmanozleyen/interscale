@@ -20,7 +20,14 @@ def _neighbors(cfg):
 
 def _write(adata, cfg, path, x="X", **kwargs):
     return write_grouped(
-        adata, path, groupby="sample", split="split", neighbors=_neighbors(cfg), matrices=(x,), obs=("ct",), **kwargs
+        adata,
+        path,
+        groupby="sample",
+        split_key="split",
+        neighbors=_neighbors(cfg),
+        matrices=(x,),
+        obs=("ct",),
+        **kwargs,
     )
 
 
@@ -147,11 +154,11 @@ def test_accessors_dotted_strings_and_paths_name_the_same_field(spellings, path)
 def test_every_spelling_gives_the_same_graphs(make_cfg, make_spatial_adata, tmp_path):
     cfg = make_cfg()
     by_accessor = write_grouped(
-        make_spatial_adata(sparse=True), tmp_path / "a.zarr", groupby=A.obs["sample"], split="obs.split",
+        make_spatial_adata(sparse=True), tmp_path / "a.zarr", groupby=A.obs["sample"], split_key="obs.split",
         neighbors=_neighbors(cfg), matrices=[A.layers["log1p"]], obs=[A.obs["ct"]], obsm=[A.obsm["latent"]],
     )  # fmt: skip
     by_path = write_grouped(
-        make_spatial_adata(sparse=True), tmp_path / "p.zarr", groupby="obs/sample", split="split",
+        make_spatial_adata(sparse=True), tmp_path / "p.zarr", groupby="obs/sample", split_key="split",
         neighbors=_neighbors(cfg), matrices=["layers/log1p"], obs=["ct"], obsm=["obsm/latent"],
     )  # fmt: skip
     datasets = [

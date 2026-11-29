@@ -2,7 +2,7 @@ import torch
 from torch_geometric.loader import DataLoader
 
 from interscale.data import InMemoryGraphDataset, MaskedGraphDataset
-from interscale.train._utils import NodeMaskResampleCallback
+from interscale.geome import SetEpochCallback
 
 
 def _masks(dataset) -> list[torch.Tensor]:
@@ -68,20 +68,20 @@ def test_the_epoch_reaches_worker_processes(make_graph):
     assert all(torch.equal(a, b) for a, b in zip(expected, received, strict=True))
 
 
-def test_node_mask_resample_callback_sets_the_trainer_epoch(make_datamodule):
+def test_set_epoch_callback_sets_the_trainer_epoch(make_datamodule):
     dm = make_datamodule(mask_percentage=0.5)
 
     class _StubTrainer:
         datamodule = dm
         current_epoch = 4
 
-    NodeMaskResampleCallback().on_train_epoch_start(_StubTrainer(), pl_module=None)
+    SetEpochCallback().on_train_epoch_start(_StubTrainer(), pl_module=None)
 
     assert dm.train_masked.epoch == 4
 
 
 def test_prefetch_yields_the_plain_loaders_batches(make_datamodule):
-    from interscale.geome_dataloader import _Prefetch
+    from interscale.geome.datamodule import _Prefetch
 
     dm = make_datamodule(mask_percentage=0.5)  # num_workers=0 -> prefetched
     loader = dm.val_dataloader()
@@ -95,7 +95,7 @@ def test_prefetch_releases_its_thread_on_early_exit_and_forwards_errors():
 
     import pytest
 
-    from interscale.geome_dataloader import _Prefetch
+    from interscale.geome.datamodule import _Prefetch
 
     before = threading.active_count()
     for _ in _Prefetch(range(1000), depth=2):
