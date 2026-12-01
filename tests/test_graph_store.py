@@ -1,11 +1,13 @@
 """Training datasets are anndata-ooc partitions: sliced in memory, or read from write_ordered stores."""
 
 import anndata
+import numpy as np
 import pandas as pd
 import pytest
 import torch
 
 from interscale.data import (
+    ConcatGraphDataset,
     GraphDataModule,
     _build,
     build_graph_datasets,
@@ -48,7 +50,7 @@ def _source(kind, adata, tmp_path):
     ("task", "sample_key", "sparse", "extra"),
     [
         ("classification", ("sample",), False, []),
-        ("classification", ("fov",), True, ["dataset.layer_key", "log1p"]),
+        ("classification", ("sample", "fov"), True, ["dataset.layer_key", "log1p"]),
         ("regression", ("sample",), False, PRECOMPUTED),
     ],
 )
@@ -66,9 +68,14 @@ def test_graphs_match_ann2data(make_cfg, make_spatial_adata, tmp_path, task, sam
     _assert_same_graphs(datasets, reference)
 
 
-def test_one_sample_key_only(make_cfg, make_spatial_adata):
-    with pytest.raises(ValueError, match="exactly one obs column"):
-        build_graph_datasets(make_spatial_adata(), make_cfg(sample_key=("sample", "fov")))
+def test_several_sample_keys_are_concatenated(make_cfg, make_spatial_adata):
+    cfg = make_cfg(sample_key=("sample", "fov"))
+    train = build_graph_datasets(make_spatial_adata(), cfg)[0]
+    alone = build_graph_datasets(make_spatial_adata(), make_cfg())[0]
+
+    assert isinstance(train, ConcatGraphDataset)
+    assert len(train) == len(alone) + len(train.datasets[1])
+    np.testing.assert_array_equal(train.label_counts("node"), 2 * alone.label_counts("node"))
 
 
 def test_a_split_missing_a_class_keeps_the_full_one_hot_width(make_cfg, make_spatial_adata):
