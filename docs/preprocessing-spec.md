@@ -33,12 +33,12 @@ The graphs that training sees must stay **identical** to today's (`build_graph_d
 | today (`data/_build.py`) | becomes |
 | --- | --- |
 | `remove_zero_expression_cells` (drop cells whose `X` row sums to 0) | `row_filter="nonzero"` of the order step |
-| `write_ordered(by=[split_key, key])`: rows ordered so every graph is one contiguous run | **`ANNDATA_OOC_WRITE_ORDERED`**, a `reindexes: obs` step |
+| `write_ordered(by=[split_key, key])`: rows ordered so every graph is one contiguous run | **`ORDER`**, a `reindexes: obs` step whose script lives in the pipeline |
 | `obsp={EDGES: neighbors(...)}`: neighbours per graph, inside `write_ordered` | **`SQUIDPY_SPATIAL_NEIGHBORS_RADIUS`** with `library_key` = a per-graph column (see below) |
 | one store per `sample_key` entry | one pipeline branch per sample key |
 | `graph_store_fingerprint`, `STORE_VERSION`, `graph_store_path`, "Reusing graph stores" | Nextflow `-resume` |
-| `graph_store_shard_rows` | `write_ordered`'s `shard_rows` param |
-| `matrices=[x]`, `obs=[label]`, `obsm=[spatial, embeddings]` (only what training needs) | every field is carried (avs's reindex semantics); see "anndata-ooc" |
+| `graph_store_shard_rows` | the order step's sharding |
+| `matrices=[x]`, `obs=[label]`, `obsm=[spatial, embeddings]` (only what training needs) | every field is carried, `obsp` included (avs's reindex semantics) |
 | segmentation noise (`load_training_adata`, in memory) | **not covered**; it stays on the in-memory path (see "Not covered") |
 
 ### Neighbours per graph are one squidpy call
@@ -64,7 +64,7 @@ Per sample key `k` (InterScale configs have one; several keys give several branc
 
 ```
 source (.h5ad | .zarr | VIRTUAL_CONCAT refs)                     base, immutable
-  └─ ANNDATA_OOC_WRITE_ORDERED   by=[split_key, k], row_filter=nonzero, out=obs.graph
+  └─ ORDER                       by=[split_key, k], row_filter=nonzero, out=obs.graph
        reindexes obs                                              -> new base: ordered.zarr (sharded)
      └─ SQUIDPY_SPATIAL_NEIGHBORS_RADIUS   spatial_key=spatial, library_key=graph, radius=r, key_added=spatial
           output store: obsp.spatial_connectivities, obsp.spatial_distances, uns.spatial_neighbors
@@ -79,38 +79,49 @@ The order comes **before** the neighbours, for two reasons:
 - Computed on the ordered base, the matrix is block-diagonal in graph order. That is the layout geome reads edges
   from: each graph's rows are one run of `indptr`.
 
-The other order (neighbours, then a reindex) would have `write_ordered` permute an `obsp`. That is what its
-`obsp=fn` argument does today, and this spec removes it.
+The other order (neighbours, then the order step) also works, because the order step permutes an `obsp` on both
+axes and a neighbour graph stays correct when relabelled. It only costs a copy of the matrix.
 
 ## Modules
 
 Declarations in avs's `meta.yml` format, under `modules/<tool>/<name>/meta.yml`.
 
-### `anndata_ooc/write_ordered` (new)
+### `order` (new, pipeline-local)
 
 ```yaml
-name: anndata_ooc_write_ordered
+name: order
 description: >
-  anndata_ooc.write_ordered: rows ordered so every value of `by` is one contiguous run, out of core
-  (only obs/var in memory), sharded. Optionally drops cells with no expression. Names each part in `out`.
+  Rows ordered so every value of `by` is one contiguous run, out of core, sharded; every field carried, obsp
+  permuted on both axes. Optionally drops cells with no expression. Names each part in `out`.
 anndata:
   reindexes: obs
-  params: [by, row_filter, shard_rows, out]
+  params: [by, row_filter, out]
   reads:
     "obs.${by[]}": {}            # one read per column of `by` (needs list params, see avs requirements)
     X: {when: row_filter}        # row_filter: nonzero | null
   writes:
-    obs.source_row: {}           # each row's position in the source
+    obs.source_row: {}           # each row's position in the base (geome passes it on per graph)
     "${out}": {}                 # e.g. obs.graph: "<split>/<sample>", categorical, in store order
 ```
 
-The script is `bin/write_ordered.py`, not `run_step.py`: the tool takes `(source, out, ...)`, not
-`(adata, **params)`, and it must never load the matrices. It does three things:
+Its script, `modules/order/run.py`, lives in the pipeline like `virtual_compose.py` and `virtual_concat.py`; there is
+no package behind it. It computes the permutation in memory from `obs` (filter, then a stable sort by the `by`
+categories, as `write_ordered` orders today) and writes the base in that order. There are two implementations, and
+the benchmark below picks one:
 
-1. Calls `write_ordered(base, out, by=..., row_filter=..., shard_rows=...)`, with every field carried.
-2. Writes `obs[out]` into the new base with `anndata.io.write_elem`.
-3. Checks that the result's fields equal the view's fields plus the declared writes. This is the same check as
-   `fields._writes`.
+- **anndata alone.** `ad.experimental.read_lazy(base)[perm]` reorders `X`, `layers`, `obsm` and both axes of `obsp`
+  as dask arrays. `write_zarr` refuses the lazy `obs`/`var` (anndata 0.13.4: "Writing AnnData objects with a
+  Dataset2D not supported yet"), so the script rebuilds `ad.AnnData(X=..., obs=obs.to_memory(), var=..., obsm=...,
+  obsp=...)` from the lazy arrays and writes that with `auto_shard_zarr_v3`. Checked on 5,000 cells with sparse `X`
+  and an `obsp`: equal to `a[perm]` for `X`, `obsp` and `obs`, and `X` stays sparse. About 20 lines. Untested at
+  scale: indexing by a permutation can make every output chunk gather from many input chunks.
+- **`write_ordered`'s code, moved in.** It streams row blocks, so its memory is bounded, and it wrote vannan25's
+  store in 70–100 s. It needs `obsp` support (remap column indices through the inverse permutation, drop filtered
+  columns), every field carried, and the nullable-strings setting moved inside, and it loses `obsp=fn`.
+
+The script also checks that the result's fields equal the view's fields plus the declared writes, the same check as
+`fields._writes`. This step replaces avs's in-memory `write_base` for every `reindexes` module (the ponytail note
+there), not only for ordering.
 
 ### `squidpy/spatial_neighbors_radius` (exists in avs)
 
@@ -152,32 +163,26 @@ anndata:
 
 ## Requirements by repository
 
-### anndata-ooc (`write_ordered`)
+### anndata-ooc
 
-1. **Remove `obsp=fn`.** Neighbours are a step of their own now, and the order step runs before them.
-2. **Carry every field by default.** `matrices`, `obs` and `obsm` default to all of them. `var`, `varm`, `varp` and
-   `uns` are copied as they are, since they are not indexed by obs. A source with a non-empty `obsp` raises: name
-   the keys and say to run the step that wrote them after ordering. Today it keeps only the fields it is given and
-   writes empty `varm`/`uns` groups. Under avs's semantics a reindex step's new base holds every field of its
-   input, so `meta.fields` stays true after the step.
-3. **Move `allow_write_nullable_strings` into `write_ordered`.** This is InterScale's ponytail note in
-   `write_graph_stores`.
-4. Optional: accept a zarr `Store` as `source`, so a `VIRTUAL_CONCAT` result (kerchunk refs) can be ordered
-   directly.
+Retired. Ordering is the pipeline's `order` step, and `read_matrices_lazy` is close to anndata's own `read_lazy`.
+Nothing else uses it once InterScale's store-writing code is gone. geome only mentions `write_ordered` in docstrings
+and in the "not ordered by" error, which should describe the layout (each graph one contiguous run of rows)
+instead of naming the function.
 
 ### anndata-virtual-steps
 
 1. **List-valued params** in templates: `"obs.${by[]}"` expands to one entry per element, in both `fields.py`
    `_sub`/`_resolve` and `nf/fields.nf` `resolve`/`entries`. If this is not wanted, the fallback is two scalar
-   params, `split_key` and `sample_key`, in the `write_ordered` module.
+   params, `split_key` and `sample_key`, in the `order` module.
 2. **Modules that bring their own script.** `STEP` and `REINDEX` run `run_step.py MODULE ...`; a module directory
    may hold its own `run.py` instead, called with the same arguments. `check_declarations.py` covers it with a
    case that runs the script on a small store.
 3. **Sharded output stores.** `write_output` writes with `anndata.settings.zarr_write_format = 3` and
    `auto_shard_zarr_v3 = True`, matching today's stores: geome reads the edge arrays as runs, and sharded stores
    wrote in 70–100 s against about 200 s unsharded on Lustre, with far fewer files.
-4. The `ANNDATA_OOC_WRITE_ORDERED`, `INTERSCALE_TRAIN` declarations above, and a chain in `nf/main.nf`:
-   `WRITE_ORDERED → SPATIAL_NEIGHBORS_RADIUS → VIRTUAL_COMPOSE → (train)`. Add a miswired variant that trains
+4. The `order` module, the `interscale/train` declaration, and a chain in `nf/main.nf`:
+   `ORDER → SPATIAL_NEIGHBORS_RADIUS → VIRTUAL_COMPOSE → (train)`. Add a miswired variant that trains
    without the neighbour step and must stop naming `obsp.spatial_connectivities`.
 
 ### geome (`feat/graph-dataset`)
@@ -196,8 +201,8 @@ anndata:
    `open_graph_stores` on those paths and does nothing else. Without it, the in-memory path stays as it is,
    because tests, small data and segmentation noise use it.
 2. Remove `preprocess.py`, `ensure_graph_stores`, `write_graph_stores`, `graph_store_fingerprint`,
-   `graph_store_path`, `STORE_VERSION`, and `_neighbors.neighbors`, the per-part function for `obsp=fn`.
-   `spatial_graph` stays for the in-memory path. Do this after the acceptance checks below pass on vannan25.
+   `graph_store_path`, `STORE_VERSION`, `_neighbors.neighbors`, and the `anndata-ooc` dependency and uv source.
+   `spatial_graph` stays for the in-memory path. Tests build small ordered stores with `adata[perm].write_zarr`. Do this after the acceptance checks below pass on vannan25.
 3. Keep `EDGES = "spatial_connectivities"` and `GraphDataset(by=[split_key, key])`: the store is ordered by
    exactly those columns, so geome's contiguity check still holds.
 
@@ -207,20 +212,21 @@ project.
 ## Acceptance checks
 
 1. **Same graphs.** A test in InterScale builds a small AnnData that has a sample spanning two splits. It runs the
-   module scripts in sequence (`write_ordered.py`, `run_step.py squidpy/spatial_neighbors_radius`,
+   module scripts in sequence (`order/run.py`, `run_step.py squidpy/spatial_neighbors_radius`,
    `virtual_compose.py`) and checks that the `[train, val, test]` datasets from the composed store equal
    `build_graph_datasets` in memory, graph by graph. That means the same `x`, `y` and `edge_index`, with graphs
    matched by `(split, sample)`. It is the same shape of test as `tests/test_graphs_match_ann2data.py`.
 2. **Same training on vannan25 (A100, 3 epochs).** Val MSE 0.8656 and test r 0.0209, as in every run so far.
    Steady-state time per epoch from the composed refs should be at most about 11.5 s, against 10.8 s from today's
    sharded store and 9.3 s in memory.
-3. **Preprocessing time on vannan25.** The order step should take about as long as today's `write_ordered`
-   (70–100 s, sharded, including neighbours). The neighbour step and compose add the rest. Report each step's
-   wall time from the Nextflow trace.
+3. **Preprocessing time and memory on vannan25.** Run both `order` implementations and report wall time and
+   peak RSS against today's `write_ordered` (70–100 s, sharded, including neighbours). Keep the anndata-only one
+   if it is close; otherwise move `write_ordered`'s code in. Report every step's wall time from the Nextflow
+   trace.
 4. **Miswired chains fail before submission.** Training without the neighbour step should fail naming
    `obsp.spatial_connectivities`. Training on outputs written for another base should fail on the base hash.
 5. **`check_declarations.py` passes** with the new modules, including the reads each module must not need: for
-   example, `write_ordered` without `row_filter` does not need `X`.
+   example, `order` without `row_filter` does not need `X`.
 
 ## Not covered
 
@@ -240,12 +246,10 @@ project.
   a shard file, and zarr's sharding codec issues range reads through fsspec's reference filesystem. Acceptance
   check 2 answers this. If it is too slow, the fallback is for geome to open the base and the neighbour output
   store directly, as two zarr groups, instead of the composed refs.
-- Should `write_ordered` write the graph column itself (it already writes `obs.source_row`), or should the module
-  script add it? This spec has the script add it, so `write_ordered` stays a plain reordering function.
 
 ## Order of work
 
-1. anndata-ooc requirements 1–3.
+1. The `order` step, both implementations, plus acceptance check 3 on vannan25 to pick one.
 2. avs requirements 1–4, plus `check_declarations.py`.
 3. geome requirement 1.
 4. Acceptance check 1, local.
