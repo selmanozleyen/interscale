@@ -53,7 +53,7 @@ def test_graphs_match_ann2data(make_cfg, make_spatial_adata, tmp_path, sparse, l
     cfg = make_cfg(extra=["dataset.layer_key", layer])
     reference, _ = prepare_geome_dataset(make_spatial_adata(sparse=sparse), cfg)
     x = "X" if layer is None else f"layers/{layer}"
-    p = Partition(_write(make_spatial_adata(sparse=sparse), cfg, tmp_path / "o.zarr", x=x))
+    p = Partition(_write(make_spatial_adata(sparse=sparse), cfg, tmp_path / "o.zarr", x=x), by=["split", "sample"])
 
     for split, graphs in zip(("train", "val", "test"), reference, strict=True):
         dataset = GraphDataset(p, x=x, y="ct", split=split)
@@ -74,7 +74,7 @@ def test_any_source_gives_the_same_graphs(make_cfg, make_spatial_adata, tmp_path
         "backed h5ad": tmp_path / "o.h5ad",
         "unordered, neighbours from squidpy": unordered,
     }
-    reference = GraphDataset(path, y="ct").__getitems__(range(5))
+    reference = GraphDataset(Partition(path, by=["split", "sample"]), y="ct").__getitems__(range(5))
     for name, source in sources.items():
         with (
             pytest.warns(UserWarning)
@@ -89,7 +89,7 @@ def test_dataset_checks_its_arguments(make_cfg, make_spatial_adata, tmp_path):
     adata = make_spatial_adata()
     with pytest.raises(KeyError, match="spatial_neighbors"):
         GraphDataset(Partition(adata, by=["split", "sample"]))
-    p = Partition(_write(adata, make_cfg(), tmp_path / "o.zarr"))
+    p = Partition(_write(adata, make_cfg(), tmp_path / "o.zarr"), by=["split", "sample"])
     with pytest.raises(ValueError, match="split needs a partition by 'split'"):
         GraphDataset(Partition(adata, by="sample"), split="train")
     with pytest.raises(ValueError, match="level"):
@@ -98,7 +98,7 @@ def test_dataset_checks_its_arguments(make_cfg, make_spatial_adata, tmp_path):
 
 
 def _datamodule(path, **kwargs):
-    p = Partition(path)
+    p = Partition(path, by=["split", "sample"])
     ds = {s: GraphDataset(p, y="ct", split=s) for s in ("train", "val", "test")}
     return GraphDataModule(**ds, predict=GraphDataset(p, y="ct"), **kwargs)
 
@@ -140,10 +140,10 @@ def test_train_shuffle_depends_on_seed_and_epoch_only(make_cfg, make_spatial_ada
 
 def test_datamodule_rejects_splits_with_different_genes(make_cfg, make_spatial_adata, tmp_path):
     cfg = make_cfg()
-    a = Partition(_write(make_spatial_adata(), cfg, tmp_path / "a.zarr"))
+    a = Partition(_write(make_spatial_adata(), cfg, tmp_path / "a.zarr"), by=["split", "sample"])
     other = make_spatial_adata()
     other.var_names = [f"other{i}" for i in range(other.n_vars)]
-    b = Partition(_write(other, cfg, tmp_path / "b.zarr"))
+    b = Partition(_write(other, cfg, tmp_path / "b.zarr"), by=["split", "sample"])
     with pytest.raises(ValueError, match="var_names"):
         GraphDataModule(train=GraphDataset(a, split="train"), val=GraphDataset(b, split="val"))
 
@@ -151,7 +151,8 @@ def test_datamodule_rejects_splits_with_different_genes(make_cfg, make_spatial_a
 def test_every_spelling_gives_the_same_graphs(make_cfg, make_spatial_adata, tmp_path):
     cfg = make_cfg()
     p = Partition(
-        _write(make_spatial_adata(sparse=True), cfg, tmp_path / "o.zarr", x="layers/log1p", obsm=(A.obsm["latent"],))
+        _write(make_spatial_adata(sparse=True), cfg, tmp_path / "o.zarr", x="layers/log1p", obsm=(A.obsm["latent"],)),
+        by=["split", "sample"],
     )
     datasets = [
         GraphDataset(p, x=A.layers["log1p"], y=A.obs["ct"], extra={"emb": A.obsm["latent"]}),

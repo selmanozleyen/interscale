@@ -5,7 +5,6 @@ Staged in InterScale until it moves to geome.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 
 import numpy as np
@@ -32,8 +31,7 @@ class GraphDataset(PygDataset):
     Parameters
     ----------
     partition
-        A :class:`~anndata_ooc.Partition`, or a path to a store written by
-        :func:`~anndata_ooc.write_ordered`.
+        A :class:`~anndata_ooc.Partition`, e.g. of a store written by :func:`~anndata_ooc.write_ordered`.
     x
         Node features: ``"X"``, ``A.layers["k"]``, ``"layers.k"`` or ``"layers/k"``.
     y
@@ -52,7 +50,7 @@ class GraphDataset(PygDataset):
 
     def __init__(
         self,
-        partition: Partition | str | os.PathLike,
+        partition: Partition,
         *,
         x: Field = "X",
         y: Field | None = None,
@@ -62,7 +60,7 @@ class GraphDataset(PygDataset):
         edges: str = "spatial_connectivities",
     ):
         super().__init__(root=None)
-        self.partition = partition if isinstance(partition, Partition) else Partition(partition)
+        self.partition = partition
         p = self.partition
         if split is not None and split_key not in p.by:
             raise ValueError(

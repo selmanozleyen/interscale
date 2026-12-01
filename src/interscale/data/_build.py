@@ -191,7 +191,8 @@ def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str |
 def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of stores written by :func:`write_graph_stores`."""
     path = Path(path)
-    partitions = {key: Partition(path / f"{key}.zarr") for key in cfg.dataset.sample_key}
+    by = {key: [cfg.dataset.split_key, key] for key in cfg.dataset.sample_key}
+    partitions = {key: Partition(path / f"{key}.zarr", by=by[key]) for key in cfg.dataset.sample_key}
     return _datasets(partitions, cfg, dict.fromkeys(partitions, EDGES))
 
 
