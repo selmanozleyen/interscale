@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 
+import anndata
 import numpy as np
 import scipy.sparse as sp
 from anndata import AnnData
@@ -174,17 +175,20 @@ def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str |
         if (path / f"{key}.zarr").exists():
             continue
         path.mkdir(parents=True, exist_ok=True)
-        write_ordered(
-            source,
-            path / f"{key}.zarr",
-            by=[cfg.dataset.split_key, key],
-            matrices=[x],
-            obs=[] if _label_key(cfg) is None else [_label_key(cfg)],
-            obsm=obsm,
-            obsp={EDGES: neighbors(**_neighbors_kwargs(cfg))},
-            row_filter=None if isinstance(source, AnnData) else "nonzero",
-            shard_rows=cfg.dataset.graph_store_shard_rows,
-        )
+        # A source written by a recent anndata reads obs_names back as nullable strings, which anndata
+        # refuses to write again unless allowed. ponytail: belongs in write_ordered; move it there.
+        with anndata.settings.override(allow_write_nullable_strings=True):
+            write_ordered(
+                source,
+                path / f"{key}.zarr",
+                by=[cfg.dataset.split_key, key],
+                matrices=[x],
+                obs=[] if _label_key(cfg) is None else [_label_key(cfg)],
+                obsm=obsm,
+                obsp={EDGES: neighbors(**_neighbors_kwargs(cfg))},
+                row_filter=None if isinstance(source, AnnData) else "nonzero",
+                shard_rows=cfg.dataset.graph_store_shard_rows,
+            )
     return path
 
 

@@ -1,6 +1,8 @@
 """Training datasets are anndata-ooc partitions: sliced in memory, or read from write_ordered stores."""
 
+import anndata
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -113,8 +115,14 @@ def test_load_graph_datasets_trains_out_of_core(make_cfg, make_spatial_adata, tm
 
 
 def test_preprocess_writes_the_stores_training_reuses(make_cfg, make_spatial_adata, tmp_path, monkeypatch):
-    """``preprocess.py`` (``ensure_graph_stores``) writes the stores ahead of training, which only opens them."""
-    make_spatial_adata().write_h5ad(tmp_path / "in.h5ad")
+    """``preprocess.py`` (``ensure_graph_stores``) writes the stores ahead of training, which only opens them.
+
+    The source's obs_names are nullable strings, as recent anndata writes them (vannan25 is such a file).
+    """
+    adata = make_spatial_adata()
+    adata.obs_names = pd.Index(adata.obs_names, dtype="string")
+    with anndata.settings.override(allow_write_nullable_strings=True):
+        adata.write_h5ad(tmp_path / "in.h5ad")
     cfg = make_cfg(task="regression", extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad")])
 
     path = ensure_graph_stores(cfg)
