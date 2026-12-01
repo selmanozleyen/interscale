@@ -1,15 +1,19 @@
 """Shared test factories. Fixtures return builders, since tests need several variants each."""
 
+from pathlib import Path
+
 import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
 import torch
+from geome import graph_rows
 from torch_geometric.data import Data
 
 from interscale.config import load_config
-from interscale.data import GraphDataModule, InMemoryGraphDataset
+from interscale.data import GraphDataModule, InMemoryGraphDataset, add_graphs
+from interscale.data._build import EDGES
 
 GENES = [f"g{i}" for i in range(6)]
 CLASSES = ["A", "B", "C"]
@@ -56,7 +60,6 @@ def make_cfg(tmp_path):
             "dataset.prediction_task", task,
             "dataset.prediction_level", level,
             "dataset.name", "unit",
-            "dataset.graph_store_dir", str(tmp_path / "stores"),
             "optim.loss", loss or ("CrossEntropy" if task == "classification" else "MSELoss"),
             "model.n_embed", 4,
             "model.save", str(tmp_path / "models"),
@@ -98,3 +101,23 @@ def make_spatial_adata():
         return adata
 
     return make
+
+
+@pytest.fixture
+def write_graph_stores():
+    """``write_graph_stores(adata, cfg, path) -> path``: what the preprocessing pipeline writes.
+
+    One ``<sample key>.zarr`` per key: every cell, ordered so each ``[split_key, key]`` value is one run of rows,
+    with that key's graphs in ``obsp["spatial_connectivities"]``.
+    """
+
+    def write(adata: ad.AnnData, cfg, path):
+        add_graphs(adata, cfg)
+        for key in cfg.dataset.sample_key:
+            rows = np.concatenate(graph_rows(adata.obs, [cfg.dataset.split_key, key])[1])
+            store = adata[rows].copy()
+            store.obsp = {EDGES: store.obsp[f"{key}_connectivities"]}
+            store.write_zarr(Path(path) / f"{key}.zarr")
+        return path
+
+    return write

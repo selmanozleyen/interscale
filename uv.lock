@@ -189,56 +189,6 @@ wheels = [
 ]
 
 [[package]]
-name = "anndata-ooc"
-version = "0.0.1"
-source = { editable = "../anndata-ooc" }
-dependencies = [
-    { name = "anndata" },
-    { name = "h5py" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "scipy" },
-    { name = "session-info2" },
-    { name = "zarr" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anndata", specifier = ">=0.13" },
-    { name = "anndata", extras = ["lazy"], marker = "extra == 'lazy'" },
-    { name = "h5py" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "scipy" },
-    { name = "session-info2" },
-    { name = "zarr", specifier = ">=3.4" },
-]
-provides-extras = ["lazy"]
-
-[package.metadata.requires-dev]
-dev = [{ name = "twine", specifier = ">=4.0.2" }]
-doc = [
-    { name = "ipykernel" },
-    { name = "ipython" },
-    { name = "pandas" },
-    { name = "scverse-doc", extras = ["full"], specifier = ">=0.5" },
-    { name = "scverse-misc", extras = ["sphinx"], specifier = ">=0.1.8" },
-    { name = "sphinx-autodoc-typehints" },
-    { name = "sphinxcontrib-bibtex", specifier = ">=1" },
-]
-test = [
-    { name = "anndata", extras = ["lazy"] },
-    { name = "coverage", specifier = ">=7.10" },
-    { name = "pytest" },
-    { name = "pytest-cov" },
-]
-typecheck = [
-    { name = "mypy" },
-    { name = "pandas-stubs" },
-    { name = "scipy-stubs" },
-]
-
-[[package]]
 name = "annotated-types"
 version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1611,7 +1561,6 @@ name = "interscale"
 source = { editable = "." }
 dependencies = [
     { name = "anndata" },
-    { name = "anndata-ooc" },
     { name = "fast-array-utils", extra = ["accel"] },
     { name = "geome" },
     { name = "lightning" },
@@ -1662,7 +1611,6 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "anndata", specifier = ">=0.13" },
-    { name = "anndata-ooc", editable = "../anndata-ooc" },
     { name = "fast-array-utils", extras = ["accel"] },
     { name = "geome", editable = "../geome" },
     { name = "lightning", specifier = ">=2" },

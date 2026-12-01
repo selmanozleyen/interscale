@@ -28,7 +28,6 @@ classifiers = [
 dynamic = [ "version" ]
 dependencies = [
   "anndata>=0.13",           # anndata.acc accessors (geome.GraphDataset)
-  "anndata-ooc",
   "fast-array-utils[accel]",
   "geome",
   "lightning>=2",
@@ -113,11 +112,8 @@ envs.hatch-test.overrides.matrix.deps.extra-dependencies = [
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 
 [tool.uv]
-# anndata-ooc (the out-of-core toolbox split out of InterScale) is not on PyPI yet; it is expected as a
-# sibling checkout. Replace with a git source, then a version bound, once it is published.
-sources.anndata-ooc = { path = "../anndata-ooc", editable = true }
 # geome's GraphDataset and GraphDataModule (moved from InterScale) are on its feat/graph-dataset branch, not on
-# PyPI yet: a sibling checkout of that branch, like anndata-ooc. Back to a version bound once released.
+# PyPI yet: a sibling checkout of that branch. Back to a version bound once released.
 sources.geome = { path = "../geome", editable = true }
 # squidpy <= 1.8.3 reaches into the private scanpy.plotting._tools, which the scanpy 1.13
 # plotting rewrite moved under scanpy.plotting.legacy, so `import squidpy` -- and through it

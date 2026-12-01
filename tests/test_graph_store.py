@@ -1,8 +1,6 @@
-"""Training datasets are anndata-ooc partitions: sliced in memory, or read from write_ordered stores."""
+"""Training datasets in memory (InterScale prepares the AnnData) and from graph stores (prepared by the pipeline)."""
 
-import anndata
 import numpy as np
-import pandas as pd
 import pytest
 import torch
 
@@ -11,11 +9,8 @@ from interscale.data import (
     GraphDataModule,
     _build,
     build_graph_datasets,
-    ensure_graph_stores,
-    graph_store_path,
     load_graph_datasets,
     open_graph_stores,
-    write_graph_stores,
 )
 from interscale.model.local_model import LocalModel
 from interscale.tl import prepare_geome_dataset
@@ -38,14 +33,6 @@ def _assert_same_graphs(datasets, reference):
                     assert torch.equal(dataset[i][key], graph[key]), f"graph {i}: {key} differs"
 
 
-def _source(kind, adata, tmp_path):
-    if kind == "memory":
-        return adata
-    path = tmp_path / ("in.zarr" if kind == "zarr" else "in.h5ad")
-    adata.write_zarr(path) if kind == "zarr" else adata.write_h5ad(path)
-    return path
-
-
 @pytest.mark.parametrize(
     ("task", "sample_key", "sparse", "extra"),
     [
@@ -54,16 +41,18 @@ def _source(kind, adata, tmp_path):
         ("regression", ("sample",), False, PRECOMPUTED),
     ],
 )
-@pytest.mark.parametrize("kind", ["in memory", "memory", "h5ad", "zarr"])
-def test_graphs_match_ann2data(make_cfg, make_spatial_adata, tmp_path, task, sample_key, sparse, extra, kind):
+@pytest.mark.parametrize("kind", ["memory", "store"])
+def test_graphs_match_ann2data(
+    make_cfg, make_spatial_adata, write_graph_stores, tmp_path, task, sample_key, sparse, extra, kind
+):
     cfg = make_cfg(task=task, sample_key=sample_key, extra=extra)
     reference, _ = prepare_geome_dataset(make_spatial_adata(sparse=sparse), cfg)
 
     adata = make_spatial_adata(sparse=sparse)
-    if kind == "in memory":
+    if kind == "memory":
         datasets = build_graph_datasets(adata, cfg)
     else:
-        datasets = open_graph_stores(write_graph_stores(_source(kind, adata, tmp_path), cfg, tmp_path / "g"), cfg)
+        datasets = open_graph_stores(write_graph_stores(adata, cfg, tmp_path), cfg)
 
     _assert_same_graphs(datasets, reference)
 
@@ -89,55 +78,37 @@ def test_a_split_missing_a_class_keeps_the_full_one_hot_width(make_cfg, make_spa
         assert all(dataset[i].y.shape[1] == 3 for i in range(len(dataset)))
 
 
-def test_store_path_depends_on_the_graph_config(make_cfg, tmp_path):
-    cfg, other = make_cfg(), make_cfg(extra=["dataset.spatial_neigbors_kwargs.radius", 10])
-    masking = make_cfg(extra=["dataset.mask_percentage", 0.1])
-
-    assert graph_store_path(tmp_path, cfg) != graph_store_path(tmp_path, other)
-    assert graph_store_path(tmp_path, cfg) == graph_store_path(tmp_path, masking)
-
-
-def test_load_graph_datasets_trains_out_of_core(make_cfg, make_spatial_adata, tmp_path, monkeypatch):
-    """With a store directory configured, the h5ad is never loaded into memory: the first run writes
-    the stores from the file, later runs only open them."""
-    make_spatial_adata().write_h5ad(tmp_path / "in.h5ad")
+def test_with_a_graph_store_training_only_opens_it(
+    make_cfg, make_spatial_adata, write_graph_stores, tmp_path, monkeypatch
+):
     epochs = ["optim.n_epochs", 2, "optim.min_epochs", 2, "optim.lr_warmup", 1, "optim.accelerator", "cpu"]
-    cfg = make_cfg(task="regression", extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad"), *epochs])
-    monkeypatch.setattr(_build, "load_training_adata", lambda cfg: pytest.fail("loaded the AnnData into memory"))
+    store = write_graph_stores(make_spatial_adata(), make_cfg(task="regression"), tmp_path)
+    cfg = make_cfg(task="regression", extra=["dataset.graph_store", str(store), *epochs])
+    monkeypatch.setattr(_build, "load_training_adata", lambda cfg: pytest.fail("read the AnnData"))
+    monkeypatch.setattr(_build, "add_graphs", lambda *a: pytest.fail("built graphs"))
 
     datasets = load_graph_datasets(cfg)
-    monkeypatch.setattr(_build, "write_graph_stores", lambda *a, **k: pytest.fail("rewrote existing stores"))
-    assert len(load_graph_datasets(cfg)[0]) == len(datasets[0])
 
     model = LocalModel(datasets[0], cfg)
     model.train(max_epochs=2, datamodule=GraphDataModule.from_cfg(datasets, cfg), enable_progress_bar=False)
     assert model.is_trained_
 
 
-def test_preprocess_writes_the_stores_training_reuses(make_cfg, make_spatial_adata, tmp_path, monkeypatch):
-    """``preprocess.py`` (``ensure_graph_stores``) writes the stores ahead of training, which only opens them.
-
-    The source's obs_names are nullable strings, as recent anndata writes them (vannan25 is such a file).
-    """
-    adata = make_spatial_adata()
-    adata.obs_names = pd.Index(adata.obs_names, dtype="string")
-    with anndata.settings.override(allow_write_nullable_strings=True):
-        adata.write_h5ad(tmp_path / "in.h5ad")
-    cfg = make_cfg(task="regression", extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad")])
-
-    path = ensure_graph_stores(cfg)
-    monkeypatch.setattr(_build, "write_graph_stores", lambda *a, **k: pytest.fail("rewrote existing stores"))
-
-    assert path == graph_store_path(cfg.dataset.graph_store_dir, cfg)
-    assert len(load_graph_datasets(cfg)[0]) > 0
-
-
-def test_segmentation_noise_builds_the_store_from_memory(make_cfg, make_spatial_adata, monkeypatch):
-    """Segmentation noise needs the whole AnnData, so that one case is not out of core."""
-    cfg = make_cfg(extra=["dataset.segmentation_robustness", [0.1, 0.5]])
+def test_without_a_graph_store_the_h5ad_is_prepared_in_memory(make_cfg, make_spatial_adata, monkeypatch):
     loaded = []
     monkeypatch.setattr(_build, "load_training_adata", lambda cfg: loaded.append(1) or make_spatial_adata())
 
-    load_graph_datasets(cfg)
+    datasets = load_graph_datasets(make_cfg())
 
-    assert loaded == [1]
+    assert loaded == [1] and len(datasets[0]) > 0
+
+
+def test_a_missing_store_raises(make_cfg, tmp_path):
+    with pytest.raises(FileNotFoundError, match="one per sample key"):
+        open_graph_stores(tmp_path, make_cfg())
+
+
+def test_segmentation_noise_needs_the_in_memory_path(make_cfg, tmp_path):
+    cfg = make_cfg(extra=["dataset.graph_store", str(tmp_path), "dataset.segmentation_robustness", [0.1, 0.5]])
+    with pytest.raises(ValueError, match="in-memory path"):
+        load_graph_datasets(cfg)

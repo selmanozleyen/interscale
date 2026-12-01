@@ -4,7 +4,8 @@ orphan: true
 
 # Specification: InterScale preprocessing as declared pipeline steps
 
-Status: draft, 2026-12-01. Nothing here is implemented yet.
+Status: draft, 2026-12-01. InterScale's side (requirements 1–3 below) is implemented on `so/preprocess-store`;
+the pipeline, anndata-virtual-steps and geome parts are not.
 
 Builds on [anndata-virtual-steps](https://github.com/selmanozleyen/anndata-virtual-steps) (avs, `main` at `df2aa5b`).
 It replaces `python -m interscale.preprocess` (branch `so/preprocess-store`) with steps of a Nextflow pipeline. Read
@@ -195,14 +196,16 @@ instead of naming the function.
 
 ### InterScale
 
-1. Config: `dataset.graph_store`, a mapping from sample key to path (a `.zarr` or a composed `.json`). It replaces
-   `dataset.graph_store_dir` and `dataset.graph_store_shard_rows`. With it set, `load_graph_datasets` calls
-   `open_graph_stores` on those paths and does nothing else. Without it, the in-memory path stays as it is,
-   because tests, small data and segmentation noise use it.
-2. Remove `preprocess.py`, `ensure_graph_stores`, `write_graph_stores`, `graph_store_fingerprint`,
+1. Config: `dataset.graph_store`, a directory with one `<sample key>.zarr` per key (a composed `.json` once geome
+   opens one). It replaces `dataset.graph_store_dir` and `dataset.graph_store_shard_rows`. With it set,
+   `load_graph_datasets` calls `open_graph_stores` and does nothing else. Without it, InterScale prepares
+   `h5ad_data` in memory (`load_training_adata`, then `add_graphs`: one squidpy call per key with a per-graph
+   `library_key`, the pipeline's neighbour step), which tests, small data and segmentation noise use.
+2. Removed: `preprocess.py`, `ensure_graph_stores`, `write_graph_stores`, `graph_store_fingerprint`,
    `graph_store_path`, `STORE_VERSION`, `_neighbors.neighbors`, and the `anndata-ooc` dependency and uv source.
-   `spatial_graph` stays for the in-memory path. Tests build small ordered stores with `adata[perm].write_zarr`. Do this after the acceptance checks below pass on vannan25.
-3. Keep `EDGES = "spatial_connectivities"` and `GraphDataset(by=[split_key, key])`: the store is ordered by
+   `spatial_graph` stays for the in-memory path. Tests build stores with the `write_graph_stores` fixture, the
+   pipeline's layout made in memory.
+3. Kept: `EDGES = "spatial_connectivities"` and `GraphDataset(by=[split_key, key])`: each store is ordered by
    exactly those columns, so geome's contiguity check still holds.
 
 InterScale ships no Nextflow code. The `interscale/train` declaration lives with the other modules in the pipeline
@@ -253,4 +256,4 @@ project.
 3. geome requirement 1.
 4. Acceptance check 1, local.
 5. Acceptance checks 2–3, vannan25 on the cluster.
-6. InterScale requirements 1–3.
+6. InterScale requirements 1–3 (done).

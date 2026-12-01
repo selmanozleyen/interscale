@@ -28,7 +28,10 @@ This is the main model class that can be used to define, train, and evaluate the
 
 ### Data contract
 
-Models are built from, and trained on, :class:`torch_geometric.data.Dataset` subclasses that follow a small contract: one graph per sample/window with `x [N, G]`, `edge_index` and, for classification, a one-hot `y [N, C]`, plus `var_names`, `class_names` and `label_counts()` as metadata. `build_graph_datasets` builds the in-memory implementation from an AnnData; any other storage that follows the contract trains the same models.
+Models are built from, and trained on, :class:`torch_geometric.data.Dataset` subclasses that follow a small contract: one graph per sample/window with `x [N, G]`, `edge_index` and, for classification, a one-hot `y [N, C]`, plus `var_names`, `class_names` and `label_counts()` as metadata. Training uses geome's `GraphDataset`, from one of two sources:
+
+- **In memory**: InterScale prepares the AnnData itself. `load_training_adata` reads `dataset.h5ad_data` and drops cells with no expression; `build_graph_datasets` adds the neighbour graphs (`add_graphs`) and wraps it.
+- **Graph stores**: zarr stores prepared outside InterScale by the preprocessing pipeline, one `<sample key>.zarr` per key, ordered so each graph is one contiguous run of rows. `open_graph_stores` only opens them; set `dataset.graph_store` to their directory and `main.py` trains from them.
 
 ```{eval-rst}
 .. currentmodule:: interscale
@@ -39,24 +42,13 @@ Models are built from, and trained on, :class:`torch_geometric.data.Dataset` sub
 
     data.GraphDataset
     data.InMemoryGraphDataset
-    data.MaskedGraphDataset
+    data.ConcatGraphDataset
+    data.load_training_adata
+    data.add_graphs
     data.build_graph_datasets
-    data.ZarrGraphDataset
-    data.write_graph_store
-    data.open_graph_store
+    data.open_graph_stores
     data.load_graph_datasets
 ```
-
-For data that does not fit in memory, write the graphs once to a zarr store and train from it. Given a file path, the writer reads only each graph's rows; training then reads only the graphs in each batch:
-
-```
-from interscale.data import open_graph_store, write_graph_store
-
-write_graph_store("data.h5ad", cfg, "graphs.zarr", drop_zero_expression=True)
-datasets = open_graph_store("graphs.zarr", cfg)  # same contract as build_graph_datasets
-```
-
-From the command line, set `dataset.graph_store_dir` to a directory and `main.py` does both steps.
 
 ### InterScale module
 

@@ -24,11 +24,9 @@ def get_dataset_cfg(cfg):
     cfg.dataset.layer_key = None  # default: .X
     cfg.dataset.sample_key = []
     cfg.dataset.split_key = "split"
-    # Directory for out-of-core graph stores (interscale.data.load_graph_datasets); None = in memory.
-    cfg.dataset.graph_store_dir = None
-    # Rows per zarr shard when writing a graph store; None keeps anndata_ooc.write_ordered's default (sharded).
-    # Layout only -- not part of the store fingerprint, so a store written either way is reused by the other.
-    cfg.dataset.graph_store_shard_rows = None
+    # Directory of graph stores prepared by the preprocessing pipeline (docs/preprocessing-spec.md), one
+    # <sample key>.zarr per key; training only opens them. None: h5ad_data is read and prepared in memory.
+    cfg.dataset.graph_store = None
 
     cfg.dataset.batch_size = 32
     cfg.dataset.train_size = 0.7
