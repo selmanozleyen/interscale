@@ -7,7 +7,7 @@ def prepare_a2d_dataset(cfg: CN):
     """ """
     adj_matrix_loc = "adj_matrix"
 
-    category_to_iterate_list = cfg.dataset.sample_key
+    category_to_iterate_list = [cfg.dataset.sample_key]
     prediction_obs = cfg.dataset.prediction_obs
     layer_key = cfg.dataset.layer_key
 
@@ -74,9 +74,7 @@ def prepare_geome_dataset(adata, cfg: CN):
     assert ("classification" in (cfg.dataset.prediction_task)) or ("regression" in (cfg.dataset.prediction_task))
     if "classification" in cfg.dataset.prediction_task:
         assert str(cfg.dataset.prediction_obs) in adata.obs
-    assert isinstance(cfg.dataset.sample_key, list)
-    assert len(cfg.dataset.sample_key) >= 0
-    assert all(item in adata.obs for item in cfg.dataset.sample_key), "Not all library_keys are in adata.obs_names"
+    assert cfg.dataset.sample_key in adata.obs, f"{cfg.dataset.sample_key!r} is not an adata.obs column"
 
     # Check for duplicate observation names
     adata.obs_names = [
@@ -86,10 +84,8 @@ def prepare_geome_dataset(adata, cfg: CN):
         f"Duplicate observation names found. Expected {len(adata.obs_names)} unique names but found {len(adata.obs_names.unique())}"
     )
 
-    # Convert sample_key columns to categorical type to avoid numpy.dtypes.Int64DType error
-    for key in cfg.dataset.sample_key:
-        if key in adata.obs.columns:
-            adata.obs[key] = adata.obs[key].astype("category")
+    # Convert the sample_key column to categorical type to avoid numpy.dtypes.Int64DType error
+    adata.obs[cfg.dataset.sample_key] = adata.obs[cfg.dataset.sample_key].astype("category")
 
     adj_matrix_loc = "adj_matrix"
     prediction_obs = cfg.dataset.prediction_obs
@@ -97,7 +93,7 @@ def prepare_geome_dataset(adata, cfg: CN):
     if "classification" in cfg.dataset.prediction_task:
         label_key = prediction_obs
         adata.obs[label_key] = adata.obs[label_key].astype("category")  # its categories fix the one-hot columns
-    category_to_iterate_list = cfg.dataset.sample_key
+    category_to_iterate_list = [cfg.dataset.sample_key]
     layer_key = cfg.dataset.layer_key
 
     assert cfg.dataset.split_key in adata.obs.columns, (

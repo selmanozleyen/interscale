@@ -35,7 +35,6 @@ The graphs that training sees must stay **identical** to today's (`build_graph_d
 | `remove_zero_expression_cells` (drop cells whose `X` row sums to 0) | `row_filter="nonzero"` of the order step |
 | `write_ordered(by=[split_key, key])`: rows ordered so every graph is one contiguous run | **`ORDER`**, a `reindexes: obs` step whose script lives in the pipeline |
 | `obsp={EDGES: neighbors(...)}`: neighbours per graph, inside `write_ordered` | **`SQUIDPY_SPATIAL_NEIGHBORS_RADIUS`** with `library_key` = a per-graph column (see below) |
-| one store per `sample_key` entry | one pipeline branch per sample key |
 | `graph_store_fingerprint`, `STORE_VERSION`, `graph_store_path`, "Reusing graph stores" | Nextflow `-resume` |
 | `graph_store_shard_rows` | the order step's sharding |
 | `matrices=[x]`, `obs=[label]`, `obsm=[spatial, embeddings]` (only what training needs) | every field is carried except `obsp`, which the order step refuses (avs's reindex semantics) |
@@ -60,7 +59,7 @@ modes both gave the same nnz as `_graph_neighbors` and a maximum difference of 0
 
 ## The pipeline
 
-Per sample key `k` (InterScale configs have one; several keys give several branches):
+With `k` the config's `sample_key` (one `obs` column):
 
 ```
 source (.h5ad | .zarr | VIRTUAL_CONCAT refs)                     base, immutable
@@ -147,7 +146,7 @@ submits anything, for example training on a base whose neighbour step did not ru
 
 ```yaml
 name: interscale_train
-description: InterScale training (main.py) on one graph store per sample key. Writes checkpoints, no AnnData fields.
+description: InterScale training (main.py) on one graph store. Writes checkpoints, no AnnData fields.
 anndata:
   params: [x, split_key, sample_key, label, embeddings, edges]
   reads:
@@ -195,9 +194,9 @@ instead of naming the function.
 
 ### InterScale
 
-1. Config: `dataset.graph_store`, a mapping from sample key to path (a `.zarr` or a composed `.json`). It replaces
+1. Config: `dataset.graph_store`, one path (a `.zarr` or a composed `.json`). It replaces
    `dataset.graph_store_dir` and `dataset.graph_store_shard_rows`. With it set, `load_graph_datasets` calls
-   `open_graph_stores` on those paths and does nothing else. Without it, the in-memory path stays as it is,
+   `open_graph_stores` on that path and does nothing else. Without it, the in-memory path stays as it is,
    because tests, small data and segmentation noise use it.
 2. Remove `preprocess.py`, `ensure_graph_stores`, `write_graph_stores`, `graph_store_fingerprint`,
    `graph_store_path`, `STORE_VERSION`, `_neighbors.neighbors`, and the `anndata-ooc` dependency and uv source.

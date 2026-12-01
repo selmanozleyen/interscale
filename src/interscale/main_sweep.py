@@ -103,7 +103,7 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
         # re-deriving anything from the nested config blob.
         sweep_run.summary["checkpoint_prefix"] = file_name_prefix
         sweep_run.summary["resolved_dataset_name"] = cfg.dataset.name
-        sweep_run.summary["resolved_sample_key"] = list(cfg.dataset.sample_key)
+        sweep_run.summary["resolved_sample_key"] = cfg.dataset.sample_key
         sweep_run.summary["resolved_seed"] = cfg.optim.seed
         # `parameters` is only added to the schema for a model type that HAS a global component,
         # so a LocalModel sweep must not touch it.

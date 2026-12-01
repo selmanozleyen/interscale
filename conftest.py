@@ -50,9 +50,9 @@ def make_cfg(tmp_path):
         "model:\n  local_component:\n    name: GCN\n  global_component:\n    name: self-attn-transformer\n"
     )
 
-    def make(task="classification", level="node", loss=None, sample_key=("sample",), extra=()):
+    def make(task="classification", level="node", loss=None, sample_key="sample", extra=()):
         overrides = [
-            "dataset.sample_key", list(sample_key),
+            "dataset.sample_key", sample_key,
             "dataset.prediction_task", task,
             "dataset.prediction_level", level,
             "dataset.name", "unit",

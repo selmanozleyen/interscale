@@ -1,3 +1,4 @@
+import warnings
 from pathlib import Path
 
 from yacs.config import CfgNode as CN
@@ -111,6 +112,19 @@ def _coerce_override_values(cfg, overrides):
     return coerced
 
 
+def _validate_sample_key(cfg):
+    """Unwrap a one-element ``dataset.sample_key`` list (deprecated) and reject longer ones: one obs column only."""
+    key = cfg.dataset.sample_key
+    if not isinstance(key, list | tuple):
+        return
+    if len(key) != 1:
+        raise ValueError(f"dataset.sample_key takes one obs column, got {list(key)}.")
+    warnings.warn(
+        f"dataset.sample_key as a list is deprecated; write `sample_key: {key[0]}`.", FutureWarning, stacklevel=3
+    )
+    cfg.dataset.sample_key = key[0]
+
+
 def _validate_masking(cfg):
     """Reject masking settings that would silently train on an uncorrupted input.
 
@@ -220,6 +234,7 @@ def load_config(cfg_path=None, overrides=None):
     if overrides:
         cfg.merge_from_list(_coerce_override_values(cfg, overrides))
 
+    _validate_sample_key(cfg)
     _validate_optim(cfg)
     _validate_masking(cfg)
     cfg.freeze()

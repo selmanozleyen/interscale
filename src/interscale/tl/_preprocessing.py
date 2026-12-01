@@ -37,8 +37,8 @@ def get_average_local_and_global_size(
     ## Local: avg direct-neighbor count * n_layers
     if "spatial_connectivities" not in adata.obsp:
         kwargs = dict(cfg.dataset.spatial_neigbors_kwargs)
-        # library_key is only filled in by prepare_geome_dataset, so pick the first sample key here
-        kwargs["library_key"] = kwargs.get("library_key") or cfg.dataset.sample_key[0]
+        # library_key is only filled in by prepare_geome_dataset, so use the sample key here
+        kwargs["library_key"] = kwargs.get("library_key") or cfg.dataset.sample_key
         adata.obs[kwargs["library_key"]] = adata.obs[kwargs["library_key"]].astype("category")
         from interscale.data._neighbors import spatial_graph  # here: interscale.data imports interscale.tl
 
@@ -50,7 +50,7 @@ def get_average_local_and_global_size(
     local_dist_um = adata.obsp["spatial_distances"].data.mean() * n_layers * scale
 
     ## Global: avg cells and avg extent per sample (or per sliding window, whichever sample_key defines)
-    groups = adata.obs.groupby(list(cfg.dataset.sample_key), observed=True)
+    groups = adata.obs.groupby(cfg.dataset.sample_key, observed=True)
     coords = adata.obsm["spatial"]
     global_cells = groups.size().mean()
     global_dist_um = (
