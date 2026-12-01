@@ -1,7 +1,6 @@
 from typing import Literal
 
 import numpy as np
-import squidpy as sq
 
 
 def remove_zero_expression_cells(adata):
@@ -41,7 +40,9 @@ def get_average_local_and_global_size(
         # library_key is only filled in by prepare_geome_dataset, so pick the first sample key here
         kwargs["library_key"] = kwargs.get("library_key") or cfg.dataset.sample_key[0]
         adata.obs[kwargs["library_key"]] = adata.obs[kwargs["library_key"]].astype("category")
-        sq.gr.spatial_neighbors(adata, **kwargs)
+        from interscale.data._neighbors import spatial_graph  # here: interscale.data imports interscale.tl
+
+        spatial_graph(adata, **kwargs)
     n_layers = cfg.model.local_component.parameters.num_layers
     conn = adata.obsp["spatial_connectivities"].tocsr()
     local_cells = conn.getnnz(axis=1).mean() * n_layers

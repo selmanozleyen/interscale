@@ -24,7 +24,7 @@ from geome import GraphDataset, graph_rows
 from torch.utils.data import ConcatDataset
 from yacs.config import CfgNode as CN
 
-from ._neighbors import neighbors
+from ._neighbors import neighbors, spatial_graph
 
 #: Bump when the way graphs are built changes, so old stores stop matching.
 STORE_VERSION = 4
@@ -117,13 +117,11 @@ def load_training_adata(cfg: CN) -> AnnData:
     if cfg.dataset.segmentation_robustness is not None:
         # Imported only when needed: importing interscale.pp currently fails, because its
         # __init__ imports modules (background, donor_scale) that are not in the repository.
-        import squidpy as sq
-
         from interscale.pp.segmentation_noise import apply_segmentation_noise
 
         node_fraction, overflow_fraction = cfg.dataset.segmentation_robustness
         print(f"Applying segmentation noise: node fraction {node_fraction}, overflow fraction {overflow_fraction}")
-        sq.gr.spatial_neighbors(adata, **cfg.dataset.spatial_neigbors_kwargs)
+        spatial_graph(adata, **cfg.dataset.spatial_neigbors_kwargs)
         adata = apply_segmentation_noise(adata, node_fraction, overflow_fraction)
     return adata
 
