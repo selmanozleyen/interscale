@@ -5,7 +5,8 @@ orphan: true
 # Specification: InterScale preprocessing as declared pipeline steps
 
 Status: draft, 2026-12-01. InterScale's side (requirements 1–3 below) is implemented on `so/preprocess-store`
-ahead of the vannan25 acceptance checks; the pipeline, anndata-virtual-steps and geome parts are not. Until the
+ahead of the vannan25 acceptance checks, and geome's (requirement 1, `d964377` on `feat/graph-dataset`); the
+pipeline and anndata-virtual-steps parts are not. Until the
 pipeline exists, stores for `dataset.graph_store` must be written by hand in the same layout (the
 `write_graph_stores` fixture in `conftest.py` shows it).
 
@@ -105,7 +106,7 @@ anndata:
     "obs.${by[]}": {}            # one read per column of `by` (needs list params, see avs requirements)
     X: {when: row_filter}        # row_filter: nonzero | null
   writes:
-    obs.source_row: {}           # each row's position in the base (geome passes it on per graph)
+    obs.source_row: {}           # each row's position in the base, to map results back to it
     "${out}": {}                 # e.g. obs.graph: "<split>/<sample>", categorical, in store order
 ```
 
@@ -190,10 +191,11 @@ instead of naming the function.
 
 ### geome (`feat/graph-dataset`)
 
-1. `GraphDataset(source=...)` accepts the composed kerchunk refs. Either it takes a `zarr` store (avs's
-   `open_refs(path)` gives a read-only `FsspecStore`), or it takes the `.json` path and opens it the same way.
-   The batched `__getitems__` (`_zarr.read_runs`, `_Runs`) must work on that store.
-2. The zarrs codec pipeline on an `FsspecStore` over kerchunk refs is **untested**. If zarrs refuses the store,
+1. Done: `GraphDataset(source=...)` takes a `zarr.Group` or any zarr store, so avs's `open_refs(path)` (a
+   read-only `FsspecStore`) can be passed directly. Tested with an `FsspecStore` over a local store, batched
+   reads included. Graphs carry `row` (positions in `source`); an `obs.source_row` column is not special.
+2. The zarrs codec pipeline on an `FsspecStore` over kerchunk refs is **untested** (a plain local `FsspecStore`
+   works). If zarrs refuses the store,
    geome falls back to zarr's default pipeline for it and says so once. The benchmark below decides whether that
    is acceptable.
 
@@ -256,7 +258,7 @@ project.
 
 1. The `order` step, both implementations, plus acceptance check 3 on vannan25 to pick one.
 2. avs requirements 1–4, plus `check_declarations.py`.
-3. geome requirement 1.
+3. geome requirement 1 (done).
 4. Acceptance check 1, local.
 5. Acceptance checks 2–3, vannan25 on the cluster.
 6. InterScale requirements 1–3 (done, ahead of steps 1–5).

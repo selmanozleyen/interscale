@@ -1,10 +1,11 @@
 import numpy as np
-from geome import ann2data, iterables, transforms
 from yacs.config import CfgNode as CN
 
 
 def prepare_a2d_dataset(cfg: CN):
     """ """
+    from geome import ann2data, iterables, transforms  # deprecated: only the tests' reference
+
     adj_matrix_loc = "adj_matrix"
 
     category_to_iterate_list = cfg.dataset.sample_key
@@ -71,6 +72,8 @@ def prepare_geome_dataset(adata, cfg: CN):
     """
     Loads, preprocesses and transforms the defined .h5ad data to a list of PyG data according to cfg file.
     """
+    from geome import ann2data, iterables, transforms  # deprecated: only the tests' reference
+
     assert ("classification" in (cfg.dataset.prediction_task)) or ("regression" in (cfg.dataset.prediction_task))
     if "classification" in cfg.dataset.prediction_task:
         assert str(cfg.dataset.prediction_obs) in adata.obs
