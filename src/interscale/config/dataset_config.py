@@ -26,10 +26,9 @@ def get_dataset_cfg(cfg):
     cfg.dataset.split_key = "split"
     # Directory for out-of-core graph stores (interscale.data.load_graph_datasets); None = in memory.
     cfg.dataset.graph_store_dir = None
-    # Rows per zarr shard when writing a graph store (None: one file per chunk). Sharded by default: on Lustre,
-    # vannan25's store wrote in 92 s sharded against 234 s with one file per chunk (most of it file creation).
+    # Rows per zarr shard when writing a graph store; None keeps anndata_ooc.write_ordered's default (sharded).
     # Layout only -- not part of the store fingerprint, so a store written either way is reused by the other.
-    cfg.dataset.graph_store_shard_rows = 65536
+    cfg.dataset.graph_store_shard_rows = None
 
     cfg.dataset.batch_size = 32
     cfg.dataset.train_size = 0.7

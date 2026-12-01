@@ -175,6 +175,8 @@ def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str |
     path = Path(path)
     x = "X" if cfg.dataset.layer_key is None else A.layers[cfg.dataset.layer_key]
     obsm = [A.obsm["spatial"]] + ([] if _embeddings_key(cfg) is None else [A.obsm[_embeddings_key(cfg)]])
+    shard_rows = cfg.dataset.graph_store_shard_rows
+    layout = {} if shard_rows is None else {"shard_rows": shard_rows}  # None: write_ordered's default
     for key in cfg.dataset.sample_key:
         if (path / f"{key}.zarr").exists():
             continue
@@ -191,7 +193,7 @@ def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str |
                 obsm=obsm,
                 obsp={EDGES: neighbors(**_neighbors_kwargs(cfg))},
                 row_filter=None if isinstance(source, AnnData) else "nonzero",
-                shard_rows=cfg.dataset.graph_store_shard_rows,
+                **layout,
             )
     return path
 
