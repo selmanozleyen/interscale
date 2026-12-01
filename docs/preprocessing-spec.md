@@ -79,8 +79,8 @@ The order comes **before** the neighbours, for two reasons:
 - Computed on the ordered base, the matrix is block-diagonal in graph order. That is the layout geome reads edges
   from: each graph's rows are one run of `indptr`.
 
-The order step therefore never sees an `obsp` and does not support one: a base that has one fails before the step
-runs, naming the keys. Reordering it would mean remapping every column index through the inverse permutation, which
+The order step therefore never sees an `obsp` and does not support one: a base that has one makes the script fail
+before it writes anything, naming the keys. Reordering it would mean remapping every column index through the inverse permutation, which
 nothing in this chain needs.
 
 ## Modules
