@@ -46,6 +46,7 @@ Models are built from, and trained on, :class:`torch_geometric.data.Dataset` sub
     data.load_training_adata
     data.add_graphs
     data.build_graph_datasets
+    data.inference_graphs
     data.open_graph_stores
     data.load_graph_datasets
 ```

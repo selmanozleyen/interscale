@@ -64,7 +64,7 @@ Everything is driven by a single `yacs` `CfgNode` (`cfg`), built via `interscale
 
 `BaseModel` (`model/base/_base_model.py`) is built from a PyG dataset, not from an AnnData:
 - `Model(train_dataset, cfg)` takes an `interscale.data.GraphDataset` (normally `build_graph_datasets(adata, cfg)[0]`) and reads only metadata from it: `n_input = dataset.num_node_features`, `n_output` = `dataset.num_classes` (classification) or `n_input` (regression), `class_names = dataset.class_names`, and `WeightedCE` weights from `dataset.label_counts(prediction_level)`. It keeps no reference to the data. There is no `_setup_anndata` and no `AnnDataManager`.
-- `get_model_output(adata)` still works on an in-memory AnnData: `BaseModel._prepare_output` checks the genes against `var_names`, renumbers `obs_names` and rebuilds the graphs with `prepare_a2d_dataset`.
+- `get_model_output(adata)` works on an in-memory AnnData: `BaseModel._prepare_output` checks the genes against `var_names` and builds the graphs with `data.inference_graphs`: geome's `GraphDataset`, one graph per value of the first sample key over all splits (as on `main`), neighbours built per graph with a temporary `obsp` that is removed afterwards. Each graph comes with its cells' row positions, which is how outputs are written back (`.iloc[rows]`); `obs_names` are left alone.
 - `prediction_task` is `"classification"` or `"regression"`; `prediction_level` is `"node"` or `"graph"` — these gate a lot of branching throughout the codebase (loss selection, decoder output shape, evaluation output storage).
 - `save`/`load` persist the module `state_dict` plus an `attr_dict` (`var_names`, `class_names`) that `load(dir_path, dataset, cfg, ...)` checks against the dataset it is given (checkpoints without it skip the check), with filenames derived from `tl.utils.get_model_filename_prefix(cfg, local_component, global_component)`. `load` includes legacy state-dict key remapping (`global_module.module.` → `global_module.`, stripped `module.` prefixes, and `tl.utils.detect_and_remap_state_dict_keys`) to stay compatible with older/wandb-saved checkpoints.
 
@@ -103,7 +103,7 @@ A `[tool.uv] sources` path to a sibling checkout, not a PyPI release: `../geome`
 
 ### Legacy path: `tl.geome_utils`
 
-`interscale.tl.geome_utils.prepare_geome_dataset` / `prepare_a2d_dataset` are the old Ann2Data path (geome's `Ann2DataBasic` with `ToCategoryIterator`, `AddEdgeIndex` per graph, `SaveOneHotEncodeLabels`), kept as the reference the tests compare against; training does not use it.
+`interscale.tl.geome_utils.prepare_geome_dataset` / `prepare_a2d_dataset` are the old Ann2Data path (geome's `Ann2DataBasic` with `ToCategoryIterator`, `AddEdgeIndex` per graph, `SaveOneHotEncodeLabels`), kept as the reference the tests compare against; neither training nor inference uses it.
 
 ### Masking (`tl/masking.py`)
 

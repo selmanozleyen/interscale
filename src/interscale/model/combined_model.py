@@ -71,7 +71,7 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
         cls_token_horizontal = np.full(len(adata.obs_names), np.nan)
         cls_token_vertical = np.full(len(adata.obs_names), np.nan)
 
-        for batch in pyg:
+        for rows, batch in pyg:
             ## Local model output
             local_embedding = self.module.local_module.forward(batch.x, batch.edge_index)
             if self._cfg.model.decoder.dual_decoder:
@@ -79,10 +79,9 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
                 # used to pass an explicit arange, which was the same identity gather.
                 y_pred_local = self.module.predict_local(local_embedding)
 
-            sample_mask_local = local_embeddings_df.index.isin(batch.obs_names.numpy().astype(int).astype(str))
-            local_embeddings_df.loc[sample_mask_local] = local_embedding.detach().cpu().numpy()
+            local_embeddings_df.iloc[rows] = local_embedding.detach().cpu().numpy()
             if self._cfg.model.decoder.dual_decoder:
-                y_pred_local_df.loc[sample_mask_local] = y_pred_local.detach().cpu().numpy()
+                y_pred_local_df.iloc[rows] = y_pred_local.detach().cpu().numpy()
 
             ## Global model output
             transformer_in, global_embedding, src_padding_mask, pad_index_nodes, I = self.module.global_module.evaluate(
@@ -92,9 +91,8 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
             y_pred_global = self.module.predict_global(global_embedding, src_padding_mask, self.prediction_level)
             ## Save model output
 
-            batch_obs_names_str = batch.obs_names.numpy().astype(int).astype(str)[pad_index_nodes[0]]
-            sample_mask = global_embeddings_df.index.isin(batch_obs_names_str)
-            global_embeddings_df.loc[sample_mask] = global_embedding[:-1].squeeze(1).detach().cpu().numpy()
+            sample_mask = rows[np.asarray(pad_index_nodes[0])]  # the sequence's cells, as rows of adata
+            global_embeddings_df.iloc[sample_mask] = global_embedding[:-1].squeeze(1).detach().cpu().numpy()
             cls_token_horizontal[sample_mask] = I[-1, :-1].squeeze().cpu().detach().numpy()
             cls_token_vertical[sample_mask] = I[:-1, -1].squeeze().cpu().detach().numpy()
             attn_matrix = I[:-1, :-1].cpu().detach().numpy()
@@ -103,9 +101,9 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
                 (attn_matrix.shape[0], self._cfg.model.global_component.parameters.max_seq_len), np.nan
             )
             padded_attn[:, : attn_matrix.shape[1]] = attn_matrix
-            attention_matrix_df.loc[sample_mask] = padded_attn
+            attention_matrix_df.iloc[sample_mask] = padded_attn
 
-            y_pred_global_df.loc[sample_mask] = y_pred_global.detach().cpu().numpy()
+            y_pred_global_df.iloc[sample_mask] = y_pred_global.detach().cpu().numpy()
 
         adata = self.save_evaluation_results(
             adata,

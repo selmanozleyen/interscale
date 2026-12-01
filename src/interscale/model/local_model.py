@@ -52,15 +52,12 @@ class LocalModel(NodeMaskingTrainingPlan, BaseModel):
         local_embeddings_df = pd.DataFrame(index=obs_names_str, columns=range(self.n_embed), dtype=np.float32)
         y_pred_df = pd.DataFrame(index=obs_names_str, columns=range(self.n_output), dtype=np.float32)
 
-        for batch in pyg:
+        for rows, batch in pyg:
             local_embedding = self.module.forward(batch.x, batch.edge_index)
-            # Get indices for this sample
-            sample_mask = local_embeddings_df.index.isin(batch.obs_names.numpy().astype(int).astype(str))
-            # Fill embeddings directly into the DataFrame
-            local_embeddings_df.loc[sample_mask] = local_embedding.detach().cpu().numpy()
+            local_embeddings_df.iloc[rows] = local_embedding.detach().cpu().numpy()
 
             y_pred = self.module.predict(local_embedding, self.prediction_level)
-            y_pred_df.loc[sample_mask] = y_pred.detach().cpu().numpy()
+            y_pred_df.iloc[rows] = y_pred.detach().cpu().numpy()
 
         # Save embeddings in adata.obsm
         adata = self.save_evaluation_results(

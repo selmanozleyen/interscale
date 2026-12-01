@@ -4,9 +4,11 @@ import numpy as np
 import pytest
 import torch
 
-from interscale.data import InMemoryGraphDataset, build_graph_datasets
+from interscale.data import InMemoryGraphDataset, build_graph_datasets, inference_graphs
+from interscale.model.combined_model import CombinedModel
+from interscale.model.global_model import GlobalModel
 from interscale.model.local_model import LocalModel
-from interscale.tl import prepare_geome_dataset
+from interscale.tl import geome_utils, prepare_geome_dataset
 
 GENES = [f"g{i}" for i in range(6)]
 CLASSES = ["A", "B", "C"]
@@ -160,3 +162,56 @@ def test_get_model_output_rejects_an_adata_with_other_genes(make_cfg, classifica
 
     with pytest.raises(ValueError, match="var_names"):
         model.get_model_output(adata)
+
+
+# ------------------------------------------------------------------------------- model output
+
+
+@pytest.mark.parametrize("sample_key", [("sample",), ("fov", "sample")])
+def test_inference_graphs_match_ann2data(make_cfg, make_spatial_adata, sample_key):
+    """``main``'s inference graphs: one per value of the first sample key, whatever the split."""
+    cfg = make_cfg(sample_key=sample_key)
+    adata = make_spatial_adata()
+    before = (list(adata.obs_names), list(adata.obs.columns), list(adata.obsp))
+    reference = geome_utils.graphs(geome_utils.prepare_a2d_dataset(cfg.clone())(make_spatial_adata()))
+
+    got = inference_graphs(adata, cfg)
+
+    assert len(got) == len(reference) == adata.obs[sample_key[0]].nunique()
+    for (rows, graph), ref in zip(got, reference, strict=True):
+        assert torch.equal(graph.x, ref.x) and torch.equal(graph.edge_index, ref.edge_index)
+        np.testing.assert_array_equal(graph.x.numpy(), adata.X[rows])
+    assert (list(adata.obs_names), list(adata.obs.columns), list(adata.obsp)) == before, "adata was changed"
+
+
+@pytest.mark.parametrize("model_class", [LocalModel, GlobalModel, CombinedModel])
+def test_get_model_output_fills_every_cell_and_keeps_obs_names(make_cfg, make_spatial_adata, model_class):
+    cfg = make_cfg(task="regression", extra=["model.global_component.parameters.type_gex_embedding", "PCA"])
+    model = model_class(build_graph_datasets(make_spatial_adata(), cfg)[0], cfg)
+    model.is_trained_ = True
+    model.module.eval()
+    adata = make_spatial_adata()
+    names = list(adata.obs_names)
+
+    out = model.get_model_output(adata, prefix="p")
+
+    assert list(out.obs_names) == names
+    for key in [k for k in out.obsm if k.startswith("p_") and k != "p_attn_matrix"]:
+        assert not np.isnan(out.obsm[key]).any(), key
+    for key in [k for k in out.layers if isinstance(k, str) and k.startswith("p_")]:  # anndata 0.13 lists X as None
+        assert out.layers[key].shape == out.shape and not np.isnan(out.layers[key]).any(), key
+
+
+def test_get_model_output_writes_each_cell_its_own_output(make_cfg, make_spatial_adata):
+    """Shuffling the rows shuffles the outputs the same way (the local model is permutation-equivariant)."""
+    cfg = make_cfg(task="regression")
+    model = LocalModel(build_graph_datasets(make_spatial_adata(), cfg)[0], cfg)
+    model.is_trained_ = True
+    model.module.eval()
+    adata = make_spatial_adata()
+    perm = np.random.default_rng(1).permutation(adata.n_obs)
+
+    out = model.get_model_output(adata.copy(), prefix="p").obsm["p_local_emb"]
+    shuffled = model.get_model_output(adata[perm].copy(), prefix="p").obsm["p_local_emb"]
+
+    np.testing.assert_allclose(shuffled, out[perm], rtol=1e-5, atol=1e-6)

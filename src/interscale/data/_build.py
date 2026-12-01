@@ -19,8 +19,9 @@ from pathlib import Path
 import numpy as np
 from anndata import AnnData
 from anndata.acc import A
-from geome import GraphDataset
+from geome import GraphDataset, graph_rows
 from torch.utils.data import ConcatDataset
+from torch_geometric.data import Data
 from yacs.config import CfgNode as CN
 
 from ._neighbors import spatial_graph
@@ -42,11 +43,16 @@ def _label_key(cfg: CN) -> str | None:
     return cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
 
 
-def _datasets(sources: dict, cfg: CN, edges: dict[str, str]) -> list:
-    """``[train, val(, test)]``: per split, the graphs of every sample key (``sources[key]``: AnnData or store)."""
+def _fields(cfg: CN) -> tuple:
+    """``(x, extra)``: the node features and further per-cell arrays the model reads."""
     x = A.X if cfg.dataset.layer_key is None else A.layers[cfg.dataset.layer_key]
     embeddings = _embeddings_key(cfg)
-    extra = {} if embeddings is None else {"embeddings": A.obsm[embeddings]}
+    return x, {} if embeddings is None else {"embeddings": A.obsm[embeddings]}
+
+
+def _datasets(sources: dict, cfg: CN, edges: dict[str, str]) -> list:
+    """``[train, val(, test)]``: per split, the graphs of every sample key (``sources[key]``: AnnData or store)."""
+    x, extra = _fields(cfg)
     split_key = cfg.dataset.split_key
     out = []
     for split in ["train", "val", "test"]:
@@ -123,6 +129,28 @@ def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
     add_graphs(adata, cfg)
     keys = cfg.dataset.sample_key
     return _datasets(dict.fromkeys(keys, adata), cfg, {key: f"{key}_connectivities" for key in keys})
+
+
+def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
+    """``(rows, graph)`` for every value of the first sample key, for ``get_model_output``.
+
+    As ``main``'s inference: one graph per value of ``cfg.dataset.sample_key[0]`` over all of its cells, whatever
+    their split, with neighbours built on that graph's cells; later sample keys are not used, since every cell
+    gets one output. ``rows`` are the graph's cells as row positions in ``adata``. Nothing is left in ``adata``.
+    """
+    key = cfg.dataset.sample_key[0]
+    library, edges = f"_{key}_graph", f"_{key}_connectivities"
+    adata.obs[library] = adata.obs[key].astype("category")
+    try:
+        adata.obsp[edges], _ = spatial_graph(adata, library_key=library, copy=True, **_neighbors_kwargs(cfg))
+        x, extra = _fields(cfg)
+        dataset = GraphDataset(adata, by=library, x=x, extra=extra, edges=edges)
+        graphs = [dataset[i] for i in range(len(dataset))]
+        rows = graph_rows(adata.obs, [library])[1]  # the order GraphDataset numbers its graphs in
+    finally:
+        del adata.obs[library]
+        adata.obsp.pop(edges, None)
+    return list(zip(rows, graphs, strict=True))
 
 
 # Graph stores: prepared by the preprocessing pipeline, only opened here.

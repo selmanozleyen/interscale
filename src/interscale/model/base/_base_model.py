@@ -8,8 +8,7 @@ import torch
 from anndata import AnnData
 from yacs.config import CfgNode as CN
 
-from interscale.data import GraphDataset
-from interscale.tl.geome_utils import graphs, prepare_a2d_dataset
+from interscale.data import GraphDataset, inference_graphs
 from interscale.tl.utils import get_model_filename_prefix
 
 logger = logging.getLogger(__name__)
@@ -106,11 +105,10 @@ class BaseModel(ABC):
         return torch.as_tensor(weights, dtype=torch.float32)
 
     def _prepare_output(self, adata: AnnData) -> tuple[AnnData, list]:
-        """Common start of ``get_model_output``: check ``adata`` and rebuild its graphs.
+        """Common start of ``get_model_output``: check ``adata`` and build its graphs (:func:`~interscale.data.inference_graphs`).
 
         Raises unless the model is trained and ``adata`` has the model's genes in the same order.
-        A view is made actual in place, since outputs are written into it, and ``obs_names`` are
-        renumbered ``"1".."N"`` -- the ids the graphs carry in ``obs_names``.
+        A view is made actual in place, since outputs are written into it.
         """
         if not self.is_trained_:
             raise RuntimeError("Please train the model first.")
@@ -118,8 +116,7 @@ class BaseModel(ABC):
             raise ValueError("AnnData var_names differ from the ones the model was built with (names or order).")
         if adata.is_view:
             adata._init_as_actual(adata.copy())
-        adata.obs_names = [str(i) for i in range(1, adata.n_obs + 1)]
-        return adata, graphs(prepare_a2d_dataset(self._cfg)(adata))
+        return adata, inference_graphs(adata, self._cfg)
 
     def save_evaluation_results(
         self,
