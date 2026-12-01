@@ -138,7 +138,7 @@ class MaskedGraphDataset(TorchDataset):
     true and of ``(seed, i)`` otherwise, so
 
     - training masks change every epoch (set :attr:`epoch`, see
-      :class:`~interscale.geome.SetEpochCallback`) while val/test masks stay fixed
+      :class:`~interscale.data._datamodule.SetEpochCallback`) while val/test masks stay fixed
       and monitored metrics remain comparable across epochs;
     - the result does not depend on ``num_workers``: each worker receives a pickled copy of this
       object when the epoch's iterator is created, ``epoch`` included. This is why InterScale's

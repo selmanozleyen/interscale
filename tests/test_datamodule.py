@@ -2,7 +2,7 @@ import torch
 from torch_geometric.loader import DataLoader
 
 from interscale.data import InMemoryGraphDataset, MaskedGraphDataset
-from interscale.geome import SetEpochCallback
+from interscale.data._datamodule import SetEpochCallback
 
 
 def _masks(dataset) -> list[torch.Tensor]:
@@ -81,12 +81,12 @@ def test_set_epoch_callback_sets_the_trainer_epoch(make_datamodule):
 
 
 def test_prefetch_yields_the_plain_loaders_batches(make_datamodule):
-    from interscale.geome.datamodule import _Prefetch
+    from interscale.ooc import Prefetch
 
     dm = make_datamodule(mask_percentage=0.5)  # num_workers=0 -> prefetched
     loader = dm.val_dataloader()
-    assert isinstance(loader, _Prefetch) and len(loader) == len(loader.loader)
-    for a, b in zip(loader, loader.loader, strict=True):
+    assert isinstance(loader, Prefetch) and len(loader) == len(loader.iterable)
+    for a, b in zip(loader, loader.iterable, strict=True):
         assert torch.equal(a.x, b.x) and torch.equal(a.mask, b.mask)
 
 
@@ -95,10 +95,10 @@ def test_prefetch_releases_its_thread_on_early_exit_and_forwards_errors():
 
     import pytest
 
-    from interscale.geome.datamodule import _Prefetch
+    from interscale.ooc import Prefetch
 
     before = threading.active_count()
-    for _ in _Prefetch(range(1000), depth=2):
+    for _ in Prefetch(range(1000), depth=2):
         break
     assert threading.active_count() == before
 
@@ -107,4 +107,4 @@ def test_prefetch_releases_its_thread_on_early_exit_and_forwards_errors():
         raise ValueError("boom")
 
     with pytest.raises(ValueError, match="boom"):
-        list(_Prefetch(broken()))
+        list(Prefetch(broken()))

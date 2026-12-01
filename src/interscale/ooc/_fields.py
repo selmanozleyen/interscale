@@ -1,6 +1,6 @@
 """One field, three spellings: anndata accessors, their ``.`` strings, and ``/`` storage paths.
 
-The staged API takes a field as any of
+The toolbox takes a field as any of
 
 - an :mod:`anndata.acc` accessor: ``A.X``, ``A.layers["counts"]``, ``A.obsm["spatial"]``,
   ``A.obsp["spatial_connectivities"]``, ``A.obs["cell_type"]``;
@@ -9,12 +9,12 @@ The staged API takes a field as any of
   ``"obs/cell_type"``.
 
 Readers of in-memory AnnData objects use the accessor (``acc.get(adata)``); readers of stores use the path.
-:func:`as_acc` and :func:`to_path` convert either way; :func:`to_dotted` gives the ``.`` string.
+:func:`as_acc` and :func:`to_path` convert either way. ``obs`` columns may also be given by bare name
+(:func:`obs_column`), as scanpy takes them.
 """
 
 from __future__ import annotations
 
-from anndata import AnnData
 from anndata.acc import A, AdRef, GraphAcc, LayerAcc, MultiAcc
 
 type Field = AdRef | LayerAcc | MultiAcc | GraphAcc | str
@@ -40,12 +40,11 @@ def to_path(field: Field) -> str:
     return "/".join(map(str, parts))
 
 
-def to_dotted(field: Field) -> str:
-    """The ``.`` string of ``field``, as :meth:`anndata.acc.AdAcc.resolve` reads it."""
+def obs_column(field: Field) -> str:
+    """An ``obs`` column name from a bare name, ``A.obs["c"]``, ``"obs.c"`` or ``"obs/c"``."""
+    if isinstance(field, str) and "." not in field and "/" not in field:
+        return field
     path = to_path(field)
-    return path if path == "X" else path.replace("/", ".", 1)
-
-
-def get(adata: AnnData, field: Field):
-    """The whole array (or obs column) ``field`` refers to in ``adata``."""
-    return as_acc(field).get(adata)
+    if not path.startswith("obs/"):
+        raise ValueError(f"expected an obs column, got {field!r}")
+    return path.split("/", 1)[1]

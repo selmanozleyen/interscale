@@ -1,25 +1,20 @@
-"""A Lightning DataModule over a grouped AnnData: one graph per group, one split per loader.
+"""A Lightning DataModule over PyG datasets: batching, a prefetch thread, and an epoch-aware item transform.
 
-Staged in InterScale until it moves to ``geome.data``.
+Staged in InterScale until it moves to geome.
 """
 
 from __future__ import annotations
 
-import os
-import queue
-import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 
 import lightning.pytorch as pl
 import numpy as np
 import torch
-from anndata import AnnData
 from torch.utils.data import Dataset as TorchDataset
+from torch.utils.data import Sampler
 from torch_geometric.loader import DataLoader
 
-from interscale.geome._refs import Field
-from interscale.geome.data import GroupDataset
-from interscale.geome.io import SPLITS, GroupedAnnData
+from interscale.ooc import Prefetch
 
 
 def item_generator(seed: int, idx: int, epoch: int | None = None) -> torch.Generator:
@@ -30,21 +25,22 @@ def item_generator(seed: int, idx: int, epoch: int | None = None) -> torch.Gener
     return torch.Generator().manual_seed(int(np.random.SeedSequence(words).generate_state(1, np.uint64)[0] >> 1))
 
 
-class _Transformed(TorchDataset):
-    """``dataset`` with ``transform(data, idx=, epoch=, split=)`` applied to every item."""
+class _Items(TorchDataset):
+    """``dataset`` with ``item_transform(data, idx=, epoch=, split=)`` applied to every item."""
 
-    def __init__(self, dataset: GroupDataset, transform: Callable | None, split: str):
-        self.dataset, self.transform, self.split, self.epoch = dataset, transform, split, 0
+    def __init__(self, dataset, item_transform: Callable | None, split: str):
+        self.dataset, self.item_transform, self.split, self.epoch = dataset, item_transform, split, 0
 
     def __len__(self) -> int:
         return len(self.dataset)
 
     def __getitems__(self, indices):
-        items = self.dataset.__getitems__(indices)
-        if self.transform is None:
+        get = getattr(self.dataset, "__getitems__", None)
+        items = get(indices) if get is not None else [self.dataset[i] for i in indices]
+        if self.item_transform is None:
             return items
         return [
-            self.transform(d, idx=int(i), epoch=self.epoch, split=self.split)
+            self.item_transform(d, idx=int(i), epoch=self.epoch, split=self.split)
             for d, i in zip(items, indices, strict=True)
         ]
 
@@ -52,129 +48,113 @@ class _Transformed(TorchDataset):
         return self.__getitems__([idx])[0]
 
 
-class _Prefetch:
-    """Iterate ``loader`` on a background thread, ``depth`` batches ahead.
+class _EpochSampler(Sampler):
+    """Indices in order, or shuffled by ``(seed, epoch)``; ``set_epoch`` also hands the epoch to the items.
 
-    Reading a batch mostly waits on zarr I/O and decoding, which release the GIL, so the next batch loads
-    while the GPU runs the current step -- without worker processes, which are re-forked every epoch and
-    which the zarrs codec pipeline cannot use (zarrs-python#171). Batches come out in ``loader``'s order.
+    Lightning calls ``loader.sampler.set_epoch(epoch)`` before every epoch (the hook DDP's
+    ``DistributedSampler`` uses), and before the loader forks any workers.
     """
 
-    def __init__(self, loader: DataLoader, depth: int = 2):
-        self.loader, self.depth = loader, depth
+    def __init__(self, items: _Items, shuffle: bool, seed: int):
+        self.items, self.shuffle, self.seed, self.epoch = items, shuffle, seed, 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = self.items.epoch = int(epoch)
 
     def __len__(self) -> int:
-        return len(self.loader)
+        return len(self.items)
 
-    def __iter__(self) -> Iterator:
-        q, stop, end = queue.Queue(self.depth), threading.Event(), object()
-
-        def put(item) -> bool:
-            while not stop.is_set():
-                try:
-                    q.put(item, timeout=0.1)
-                    return True
-                except queue.Full:
-                    pass
-            return False
-
-        def fill() -> None:
-            try:
-                for batch in self.loader:
-                    if not put(batch):
-                        return
-                put(end)
-            except BaseException as e:  # noqa: BLE001 -- handed to the consumer and re-raised there
-                put(e)
-
-        thread = threading.Thread(target=fill, daemon=True)
-        thread.start()
-        try:
-            while (item := q.get()) is not end:
-                if isinstance(item, BaseException):
-                    raise item
-                yield item
-        finally:  # the consumer stopped (sanity check, break, error): release the thread
-            stop.set()
-            thread.join()
+    def __iter__(self) -> Iterator[int]:
+        n = len(self.items)
+        order = np.random.default_rng([self.seed, self.epoch]).permutation(n) if self.shuffle else np.arange(n)
+        return iter(order.tolist())
 
 
-class GroupDataModule(pl.LightningDataModule):
-    """Train/val/test loaders over the groups of a grouped AnnData.
+class GraphDataModule(pl.LightningDataModule):
+    """Loaders over PyG datasets, one per split, each given as a dataset.
 
     Parameters
     ----------
-    source
-        A grouped ``.zarr`` path, a :class:`~interscale.geome.io.GroupedAnnData`, or an AnnData read from one.
-    x, y, extra
-        Passed to :class:`~interscale.geome.data.GroupDataset`.
+    train, val, test, predict
+        PyG datasets, e.g. :class:`~interscale.geome.GraphDataset` s of one partition. Only train is shuffled.
     batch_size
         Graphs per batch.
-    transform
-        ``transform(data, *, idx, epoch, split) -> data`` applied to every graph, e.g. masking. Use
-        :func:`item_generator` for randomness, so draws depend on ``(seed, epoch, idx)`` only.
+    item_transform
+        ``item_transform(data, *, idx, epoch, split) -> data`` applied to every graph, e.g. masking. Use
+        :func:`item_generator` for randomness, so draws depend on ``(seed, epoch, idx)`` only. The epoch
+        comes from the trainer; without Lightning, call :meth:`set_epoch`.
+    seed
+        Seeds the per-epoch shuffle of train.
     prefetch
-        Batches loaded ahead on a background thread when ``num_workers == 0``; 0 disables it.
+        Batches loaded ahead on a background thread (:class:`~interscale.ooc.Prefetch`) when
+        ``num_workers == 0``; 0 disables it.
+    num_workers
+        DataLoader worker processes; the default 0 uses the prefetch thread instead, which is faster
+        for zarr-backed datasets.
     pin_memory
         ``"auto"`` pins batches when CUDA is available.
-    num_workers
-        DataLoader worker processes; the default 0 uses the prefetch thread instead.
-    by, split_key
-        How to group an AnnData that :func:`~interscale.geome.io.write_sorted` did not write.
     """
 
     def __init__(
         self,
-        source: GroupedAnnData | AnnData | str | os.PathLike,
+        train=None,
+        val=None,
+        test=None,
+        predict=None,
         *,
-        x: Field = "X",
-        y: Field | None = None,
-        extra: Mapping[str, Field] | None = None,
         batch_size: int = 1,
-        transform: Callable | None = None,
+        item_transform: Callable | None = None,
+        seed: int = 0,
         prefetch: int = 2,
-        pin_memory: bool | str = "auto",
         num_workers: int = 0,
-        by: Field | None = None,
-        split_key: Field | None = None,
+        pin_memory: bool | str = "auto",
     ):
         super().__init__()
-        reader = source if isinstance(source, GroupedAnnData) else GroupedAnnData(source, by=by, split_key=split_key)
-        present = [s for s in SPLITS if (reader.groups["split"] == s).any()]
-        self.datasets = {s: GroupDataset(reader, x=x, y=y, extra=extra, split=s) for s in present}
-        self._wrapped = {s: _Transformed(ds, transform, s) for s, ds in self.datasets.items()}
+        self.datasets = {
+            name: ds
+            for name, ds in {"train": train, "val": val, "test": test, "predict": predict}.items()
+            if ds is not None
+        }
+        if not self.datasets:
+            raise ValueError("pass at least one dataset.")
+        for attr in ("var_names", "categories"):
+            values = {
+                name: getattr(ds, attr) for name, ds in self.datasets.items() if getattr(ds, attr, None) is not None
+            }
+            first = next(iter(values.items()), None)
+            for name, value in values.items():
+                if not np.array_equal(np.asarray(value), np.asarray(first[1])):
+                    raise ValueError(f"{name} and {first[0]} datasets have different {attr}.")
+        self._items = {name: _Items(ds, item_transform, name) for name, ds in self.datasets.items()}
+        self._samplers = {name: _EpochSampler(items, name == "train", seed) for name, items in self._items.items()}
         self.batch_size, self.prefetch, self.num_workers = batch_size, prefetch, num_workers
         self.pin_memory = torch.cuda.is_available() if pin_memory == "auto" else bool(pin_memory)
 
     def set_epoch(self, epoch: int) -> None:
-        """The epoch passed to ``transform``; takes effect at the next iterator."""
-        for wrapped in self._wrapped.values():
-            wrapped.epoch = int(epoch)
+        """The epoch for the shuffle and ``item_transform``; Lightning sets it, so this is for other loops."""
+        for sampler in self._samplers.values():
+            sampler.set_epoch(epoch)
 
-    def _loader(self, split: str, shuffle: bool):
-        if split not in self._wrapped:
-            raise RuntimeError(f"The grouped AnnData has no {split!r} groups.")
+    def _loader(self, name: str):
+        if name not in self._items:
+            raise RuntimeError(f"no {name} dataset was given.")
         loader = DataLoader(
-            self._wrapped[split],
+            self._items[name],
             batch_size=self.batch_size,
-            shuffle=shuffle,
+            sampler=self._samplers[name],
             num_workers=self.num_workers,
             pin_memory=self.pin_memory,
         )
-        return _Prefetch(loader, self.prefetch) if self.num_workers == 0 and self.prefetch else loader
+        return Prefetch(loader, self.prefetch) if self.num_workers == 0 and self.prefetch else loader
 
     def train_dataloader(self):
-        return self._loader("train", shuffle=True)
+        return self._loader("train")
 
     def val_dataloader(self):
-        return self._loader("val", shuffle=False)
+        return self._loader("val")
 
     def test_dataloader(self):
-        return self._loader("test", shuffle=False)
+        return self._loader("test")
 
-
-class SetEpochCallback(pl.Callback):
-    """Calls ``trainer.datamodule.set_epoch`` at every epoch start, before the epoch's iterator exists."""
-
-    def on_train_epoch_start(self, trainer, pl_module):
-        trainer.datamodule.set_epoch(trainer.current_epoch)
+    def predict_dataloader(self):
+        return self._loader("predict")

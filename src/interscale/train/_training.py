@@ -9,7 +9,7 @@ from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.loggers import WandbLogger
 from lightning.pytorch.trainer import seed_everything
 
-from interscale.geome.datamodule import SetEpochCallback
+from interscale.data._datamodule import SetEpochCallback
 from interscale.tl.utils import get_model_filename_prefix
 from interscale.train._trainingplans import TrainingPlan
 from interscale.train._utils import (

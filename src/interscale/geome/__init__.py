@@ -1,24 +1,16 @@
-"""Staging area for geome: grouping, sorted AnnData I/O, a graph dataset and a DataModule over it.
+"""Staging area for geome: graphs from the parts of a :class:`~interscale.ooc.Partition`.
 
-Kept inside InterScale until it moves to the geome package (``geome.io`` / ``geome.data``); nothing
-here depends on InterScale's config, models or masking. Importing it registers the ``adata.geome``
-namespace (:class:`~interscale.geome._namespace.GeomeNamespace`).
+Kept inside InterScale until it moves to the geome package. It builds on :mod:`interscale.ooc` (the
+out-of-core toolbox, a separate package later) and never imports the rest of InterScale.
+
+- :class:`GraphDataset` -- one PyG graph per part.
+- :class:`GraphDataModule` -- Lightning loaders over PyG datasets, with an epoch-aware item transform.
+- :func:`neighbors` -- per-part squidpy neighbours, for ``write_ordered(obsp=...)``.
+- :func:`item_generator` -- reproducible per-item randomness.
 """
 
-from . import _namespace
-from .data import GroupDataset
-from .datamodule import GroupDataModule, SetEpochCallback, item_generator
-from .io import GroupedAnnData, Layout, groupby, layout, read_obs_eager_matrices_lazy, write_sorted
+from .data import GraphDataset
+from .datamodule import GraphDataModule, item_generator
+from .neighbors import neighbors
 
-__all__ = [
-    "GroupDataModule",
-    "GroupDataset",
-    "GroupedAnnData",
-    "Layout",
-    "SetEpochCallback",
-    "groupby",
-    "item_generator",
-    "layout",
-    "read_obs_eager_matrices_lazy",
-    "write_sorted",
-]
+__all__ = ["GraphDataModule", "GraphDataset", "item_generator", "neighbors"]

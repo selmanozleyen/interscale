@@ -1,4 +1,4 @@
-"""zarr helpers shared by the graph store and the grouped AnnData: whole-unit appends, batched slice reads.
+"""zarr helpers: whole-unit appends and batched slice-run reads.
 
 ``read_runs`` uses zarr internals (``BasicIndexer``, ``Array._chunk_grid``, ``AsyncArray._get_selection``),
 which is why zarr is pinned to the tested series.

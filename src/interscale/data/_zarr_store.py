@@ -51,10 +51,10 @@ from yacs.config import CfgNode as CN
 from zarr.core.sync import sync
 
 from interscale.data._graph_dataset import GraphDataset
-from interscale.geome._zarr import Appender as _Appender
-from interscale.geome._zarr import gather as _gather
-from interscale.geome._zarr import read_runs as _read_runs
-from interscale.geome._zarr import runs as _runs
+from interscale.ooc._zarr import Appender as _Appender
+from interscale.ooc._zarr import gather as _gather
+from interscale.ooc._zarr import read_runs as _read_runs
+from interscale.ooc._zarr import runs as _runs
 
 #: Bump when the layout or the way graphs are built changes, so old stores stop matching.
 STORE_VERSION = 3

@@ -10,7 +10,7 @@ from torch_geometric.loader import DataLoader
 from yacs.config import CfgNode as CN
 
 from interscale.data._graph_dataset import GraphDataset, MaskedGraphDataset
-from interscale.geome.datamodule import _Prefetch
+from interscale.ooc import Prefetch
 
 
 class GraphDataModule(pl.LightningDataModule):
@@ -75,9 +75,9 @@ class GraphDataModule(pl.LightningDataModule):
         """Select the training masks for ``epoch``; takes effect at the next train iterator."""
         self.train_masked.epoch = int(epoch)
 
-    def _loader(self, dataset: MaskedGraphDataset, shuffle: bool) -> DataLoader | _Prefetch:
+    def _loader(self, dataset: MaskedGraphDataset, shuffle: bool) -> DataLoader | Prefetch:
         # Pinned batches copy to the GPU faster and asynchronously (Lightning moves them with
-        # non_blocking=True); with num_workers=0 the pinning runs on the _Prefetch thread too.
+        # non_blocking=True); with num_workers=0 the pinning runs on the Prefetch thread too.
         loader = DataLoader(
             dataset,
             batch_size=self.batch_size,
@@ -85,15 +85,22 @@ class GraphDataModule(pl.LightningDataModule):
             num_workers=self.num_workers,
             pin_memory=torch.cuda.is_available(),
         )
-        return loader if self.num_workers else _Prefetch(loader)
+        return loader if self.num_workers else Prefetch(loader)
 
-    def train_dataloader(self) -> DataLoader | _Prefetch:
+    def train_dataloader(self) -> DataLoader | Prefetch:
         return self._loader(self.train_masked, shuffle=True)
 
-    def val_dataloader(self) -> DataLoader | _Prefetch:
+    def val_dataloader(self) -> DataLoader | Prefetch:
         return self._loader(self.val_masked, shuffle=False)
 
-    def test_dataloader(self) -> DataLoader | _Prefetch:
+    def test_dataloader(self) -> DataLoader | Prefetch:
         if self.test_masked is None:
             raise RuntimeError("No test set was given to this datamodule.")
         return self._loader(self.test_masked, shuffle=False)
+
+
+class SetEpochCallback(pl.Callback):
+    """Calls ``trainer.datamodule.set_epoch`` at every epoch start, before the epoch's iterator exists."""
+
+    def on_train_epoch_start(self, trainer, pl_module):
+        trainer.datamodule.set_epoch(trainer.current_epoch)
