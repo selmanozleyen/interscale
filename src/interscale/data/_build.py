@@ -1,26 +1,101 @@
+"""The ``[train, val(, test)]`` datasets of a run: one graph per (sample key, split, sample).
+
+Each key of ``cfg.dataset.sample_key`` gives an :class:`anndata_ooc.Partition` of the cells by
+``[cfg.dataset.split_key, key]``, and its parts are the graphs (:class:`interscale.geome.GraphDataset`); several keys give several sets of graphs, concatenated per split.
+Neighbours are computed per part, on that graph's cells only. In memory the partition slices the AnnData; with
+``cfg.dataset.graph_store_dir`` it reads a store that :func:`anndata_ooc.write_ordered` wrote once from the file,
+without loading the matrices.
+"""
+
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import scipy.sparse as sp
 from anndata import AnnData
+from anndata.acc import A
+from anndata_ooc import Partition, write_ordered
+from torch.utils.data import ConcatDataset
 from yacs.config import CfgNode as CN
 
-from interscale.data._graph_dataset import InMemoryGraphDataset
-from interscale.data._zarr_store import graph_store_path, open_graph_store, write_graph_store
-from interscale.tl.geome_utils import prepare_geome_dataset
+from interscale.geome import GraphDataset, neighbors
+
+#: Bump when the way graphs are built changes, so old stores stop matching.
+STORE_VERSION = 4
+EDGES = "spatial_connectivities"
 
 
-def build_graph_datasets(adata: AnnData, cfg: CN) -> list[InMemoryGraphDataset]:
-    """:func:`~interscale.tl.prepare_geome_dataset`'s splits as contract datasets, ``[train, val(, test)]``.
+def _neighbors_kwargs(cfg: CN) -> dict:
+    return {k: v for k, v in dict(cfg.dataset.spatial_neigbors_kwargs).items() if k != "library_key"}
 
-    Adds ``var_names`` and, for classification, ``class_names`` (the one-hot column order). Like
-    ``prepare_geome_dataset``, renames ``obs_names`` to ``"1".."N"`` and casts sample keys to
-    categorical in place.
+
+def _embeddings_key(cfg: CN) -> str | None:
+    precomputed = cfg.model.global_component.get("parameters", CN()).get("type_gex_embedding") == "Precomputed"
+    return cfg.model.global_component.get("latent_obsm_key") if precomputed else None
+
+
+def _label_key(cfg: CN) -> str | None:
+    return cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
+
+
+def _datasets(partitions: dict[str, Partition], cfg: CN, edges: dict[str, str]) -> list:
+    x = A.X if cfg.dataset.layer_key is None else A.layers[cfg.dataset.layer_key]
+    embeddings = _embeddings_key(cfg)
+    extra = {} if embeddings is None else {"embeddings": A.obsm[embeddings]}
+    split_key = cfg.dataset.split_key
+    has_test = any((p.parts[split_key] == "test").any() for p in partitions.values())
+    out = []
+    for split in ["train", "val", "test"] if has_test else ["train", "val"]:
+        per_key = [
+            GraphDataset(p, x=x, y=_label_key(cfg), extra=extra, split=split, split_key=split_key, edges=edges[key])
+            for key, p in partitions.items()
+        ]
+        out.append(per_key[0] if len(per_key) == 1 else ConcatGraphDataset(per_key))
+    return out
+
+
+class ConcatGraphDataset(ConcatDataset):
+    """The graphs of several sample keys for one split, with the model-facing metadata of the first."""
+
+    def __init__(self, datasets: list[GraphDataset]):
+        super().__init__(datasets)
+        first = datasets[0]
+        self.var_names, self.class_names = first.var_names, first.class_names
+        self.num_node_features, self.num_classes = first.num_node_features, first.num_classes
+
+    def label_counts(self, level: str = "node") -> np.ndarray:
+        return sum(d.label_counts(level) for d in self.datasets)
+
+
+def _part_neighbors(adata: AnnData, partition: Partition, kwargs: dict) -> sp.csr_matrix:
+    """Every part's neighbour graph, computed on that part's cells, as one ``n_obs x n_obs`` matrix."""
+    connectivities = neighbors(**kwargs)
+    rows, cols, values = [], [], []
+    for i in range(len(partition)):
+        r = partition.rows(i)
+        block = sp.coo_matrix(connectivities(adata[r]))
+        rows.append(r[block.row])
+        cols.append(r[block.col])
+        values.append(block.data)
+    n = adata.n_obs
+    return sp.csr_matrix((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
+
+
+def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
+    """The ``[train, val(, test)]`` datasets of an in-memory AnnData.
+
+    Adds one ``obsp[f"{key}_connectivities"]`` per sample key, in place.
     """
-    class_names = None
-    if "classification" in cfg.dataset.prediction_task:
-        class_names = adata.obs[cfg.dataset.prediction_obs].astype("category").cat.categories
-
-    splits, _ = prepare_geome_dataset(adata, cfg)
-    return [InMemoryGraphDataset(data_list, var_names=adata.var_names, class_names=class_names) for data_list in splits]
+    partitions, edges = {}, {}
+    for key in cfg.dataset.sample_key:
+        partitions[key] = Partition(adata, by=[cfg.dataset.split_key, key])
+        edges[key] = f"{key}_connectivities"
+        adata.obsp[edges[key]] = _part_neighbors(adata, partitions[key], _neighbors_kwargs(cfg))
+    return _datasets(partitions, cfg, edges)
 
 
 def load_training_adata(cfg: CN) -> AnnData:
@@ -48,24 +123,92 @@ def load_training_adata(cfg: CN) -> AnnData:
     return adata
 
 
-def load_graph_datasets(cfg: CN) -> list:
-    """The ``[train, val(, test)]`` contract datasets of a run.
+def graph_store_fingerprint(cfg: CN) -> dict:
+    """The config values the graphs depend on: equal fingerprints build identical stores.
 
-    With ``cfg.dataset.graph_store_dir`` set they come from the store at
+    Training-only settings (masking, batch size, model, optimiser) are deliberately absent. The
+    source enters as its path string plus size and mtime, so moving or copying it (new mtime)
+    forces a rebuild, and for a ``.zarr`` directory an in-place rewrite of its arrays does not
+    change the directory's own stat and is not detected.
+    """
+    source = str(cfg.dataset.h5ad_data)
+    stat = os.stat(source) if source and os.path.exists(source) else None
+    fingerprint = {
+        "store_version": STORE_VERSION,
+        "source": source,
+        "source_size": None if stat is None else stat.st_size,
+        "source_mtime_ns": None if stat is None else stat.st_mtime_ns,
+        "layer_key": cfg.dataset.layer_key,
+        "sample_key": list(cfg.dataset.sample_key),
+        "split_key": cfg.dataset.split_key,
+        "prediction_task": cfg.dataset.prediction_task,
+        "prediction_obs": _label_key(cfg),
+        "spatial_neighbors": _neighbors_kwargs(cfg),
+        "embeddings_obsm_key": _embeddings_key(cfg),
+        "segmentation_robustness": None
+        if cfg.dataset.segmentation_robustness is None
+        else list(cfg.dataset.segmentation_robustness),
+    }
+    # Segmentation noise is random, so the graphs also depend on the seed that drew it.
+    if cfg.dataset.segmentation_robustness is not None:
+        fingerprint["seed"] = int(cfg.optim.seed)
+    return fingerprint
+
+
+def graph_store_path(store_dir: str | os.PathLike, cfg: CN) -> Path:
+    """``<store_dir>/<dataset.name>-<fingerprint hash>/``: one directory of stores (one per sample key) per config."""
+    digest = hashlib.sha256(json.dumps(graph_store_fingerprint(cfg), sort_keys=True).encode()).hexdigest()[:16]
+    return Path(store_dir) / f"{cfg.dataset.name or 'graphs'}-{digest}"
+
+
+def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str | os.PathLike) -> Path:
+    """Write one :func:`~anndata_ooc.write_ordered` store per sample key under ``path``, each with its graphs.
+
+    ``source`` is a path (read without loading the matrices; cells with no expression are dropped) or an
+    AnnData (taken as is). A key whose store exists is skipped, so an interrupted run resumes.
+    """
+    path = Path(path)
+    x = "X" if cfg.dataset.layer_key is None else A.layers[cfg.dataset.layer_key]
+    obsm = [A.obsm["spatial"]] + ([] if _embeddings_key(cfg) is None else [A.obsm[_embeddings_key(cfg)]])
+    for key in cfg.dataset.sample_key:
+        if (path / f"{key}.zarr").exists():
+            continue
+        path.mkdir(parents=True, exist_ok=True)
+        write_ordered(
+            source,
+            path / f"{key}.zarr",
+            by=[cfg.dataset.split_key, key],
+            matrices=[x],
+            obs=[] if _label_key(cfg) is None else [_label_key(cfg)],
+            obsm=obsm,
+            obsp={EDGES: neighbors(**_neighbors_kwargs(cfg))},
+            row_filter=None if isinstance(source, AnnData) else "nonzero",
+            shard_rows=cfg.dataset.graph_store_shard_rows,
+        )
+    return path
+
+
+def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
+    """The ``[train, val(, test)]`` datasets of stores written by :func:`write_graph_stores`."""
+    path = Path(path)
+    partitions = {key: Partition(path / f"{key}.zarr") for key in cfg.dataset.sample_key}
+    return _datasets(partitions, cfg, dict.fromkeys(partitions, EDGES))
+
+
+def load_graph_datasets(cfg: CN) -> list:
+    """The ``[train, val(, test)]`` datasets of a run.
+
+    With ``cfg.dataset.graph_store_dir`` set they come from the stores at
     :func:`~interscale.data.graph_store_path`, written on first use straight from ``h5ad_data``
     (segmentation noise needs the AnnData in memory); otherwise they are built in memory.
     """
     if not cfg.dataset.graph_store_dir:
         return build_graph_datasets(load_training_adata(cfg), cfg)
     path = graph_store_path(cfg.dataset.graph_store_dir, cfg)
-    if path.exists():
-        print(f"Reusing graph store {path}")
+    if all((path / f"{key}.zarr").exists() for key in cfg.dataset.sample_key):
+        print(f"Reusing graph stores {path}")
     else:
-        print(f"Writing graph store {path}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        noise = cfg.dataset.segmentation_robustness is not None  # load_training_adata drops zero cells itself
-        source = load_training_adata(cfg) if noise else cfg.dataset.h5ad_data
-        write_graph_store(
-            source, cfg, path, drop_zero_expression=not noise, shard_rows=cfg.dataset.graph_store_shard_rows
-        )
-    return open_graph_store(path, cfg)
+        print(f"Writing graph stores {path}")
+        noise = cfg.dataset.segmentation_robustness is not None
+        write_graph_stores(load_training_adata(cfg) if noise else cfg.dataset.h5ad_data, cfg, path)
+    return open_graph_stores(path, cfg)

@@ -13,8 +13,8 @@ from anndata.experimental import read_lazy as anndata_read_lazy
 from anndata_ooc import Partition, read_matrices_lazy, write_ordered
 from lightning.fabric.utilities.data import _set_sampler_epoch
 
-from interscale.data import ZarrGraphDataset, write_graph_store
 from interscale.geome import GraphDataModule, GraphDataset, item_generator, neighbors
+from interscale.tl import prepare_geome_dataset
 
 KEYS = ("x", "edge_index", "y", "source_row")
 
@@ -37,7 +37,7 @@ def _neighbors(cfg):
 
 def _write(adata, cfg, path, x="X", obsm=()):
     return write_ordered(
-        adata, path, by="sample", split_key="split", matrices=(x,), obs=("ct",), obsm=("obsm/spatial", *obsm),
+        adata, path, by=["split", "sample"], matrices=(x,), obs=("ct",), obsm=("obsm/spatial", *obsm),
         obsp={"spatial_connectivities": neighbors(**_neighbors(cfg))},
     )  # fmt: skip
 
@@ -49,16 +49,16 @@ def _assert_same(a_items, b_items, keys=KEYS):
 
 
 @pytest.mark.parametrize(("sparse", "layer"), [(False, None), (True, "log1p")])
-def test_graphs_match_the_graph_store(make_cfg, make_spatial_adata, tmp_path, sparse, layer):
+def test_graphs_match_ann2data(make_cfg, make_spatial_adata, tmp_path, sparse, layer):
     cfg = make_cfg(extra=["dataset.layer_key", layer])
-    store = write_graph_store(make_spatial_adata(sparse=sparse), cfg, tmp_path / "store.zarr")
+    reference, _ = prepare_geome_dataset(make_spatial_adata(sparse=sparse), cfg)
     x = "X" if layer is None else f"layers/{layer}"
     p = Partition(_write(make_spatial_adata(sparse=sparse), cfg, tmp_path / "o.zarr", x=x))
 
-    for split in ("train", "val", "test"):
-        reference, dataset = ZarrGraphDataset(store, split), GraphDataset(p, x=x, y="ct", split=split)
-        assert len(reference) == len(dataset)
-        _assert_same(reference.__getitems__(range(len(reference))), dataset.__getitems__(range(len(dataset))))
+    for split, graphs in zip(("train", "val", "test"), reference, strict=True):
+        dataset = GraphDataset(p, x=x, y="ct", split=split)
+        assert len(graphs) == len(dataset)
+        _assert_same(graphs, dataset.__getitems__(range(len(dataset))), keys=("x", "edge_index", "y"))
 
 
 def test_any_source_gives_the_same_graphs(make_cfg, make_spatial_adata, tmp_path):
@@ -81,17 +81,17 @@ def test_any_source_gives_the_same_graphs(make_cfg, make_spatial_adata, tmp_path
             if name in ("anndata read_lazy", "read_matrices_lazy", "backed h5ad")
             else nullcontext()
         ):
-            p = Partition(source, by="sample", split_key="split")
+            p = Partition(source, by=["split", "sample"])
         _assert_same(reference, GraphDataset(p, y="ct").__getitems__(range(5)))
 
 
 def test_dataset_checks_its_arguments(make_cfg, make_spatial_adata, tmp_path):
     adata = make_spatial_adata()
     with pytest.raises(KeyError, match="spatial_neighbors"):
-        GraphDataset(Partition(adata, by="sample", split_key="split"))
+        GraphDataset(Partition(adata, by=["split", "sample"]))
     p = Partition(_write(adata, make_cfg(), tmp_path / "o.zarr"))
-    with pytest.raises(ValueError, match="validation"):
-        GraphDataset(p, split="validation")
+    with pytest.raises(ValueError, match="split needs a partition by 'split'"):
+        GraphDataset(Partition(adata, by="sample"), split="train")
     with pytest.raises(ValueError, match="level"):
         GraphDataset(p, y="ct").label_counts("graphs")
     assert len(GraphDataset(p)) == 5 and len(GraphDataset(p, split="train")) == 3

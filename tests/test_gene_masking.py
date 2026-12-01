@@ -53,10 +53,16 @@ def test_sample_node_mask_masks_at_least_one_cell():
 # ------------------------------------------------------------------------------- datamodule
 
 
+def _items(dm, split, epoch=0):
+    """What the datamodule's loader yields for ``split``, unbatched and in order."""
+    dataset = {"train": dm.train_data, "val": dm.val_data}[split]
+    return [dm.mask(data, idx=i, epoch=epoch, split=split) for i, data in enumerate(dataset)]
+
+
 def test_gene_strategy_writes_gene_mask_and_derives_node_mask(make_datamodule):
     dm = make_datamodule(n_features=6, mask_strategy="gene", mask_percentage=0.4)
 
-    for data in dm.train_masked:
+    for data in _items(dm, "train"):
         assert data.gene_mask.shape == data.x.shape
         # Every cell is a supervision target under gene masking; selectivity moved to the entries.
         assert torch.equal(data.mask, data.gene_mask.any(dim=1))
@@ -66,7 +72,7 @@ def test_gene_strategy_writes_gene_mask_and_derives_node_mask(make_datamodule):
 def test_node_strategy_leaves_no_gene_mask(make_datamodule):
     dm = make_datamodule(n_features=6, mask_strategy="node", mask_percentage=0.4)
 
-    for data in dm.train_masked:
+    for data in _items(dm, "train"):
         assert "gene_mask" not in data
 
 
@@ -99,11 +105,9 @@ def test_gene_strategy_without_a_gene_mask_fails_loudly(make_graph):
 
 def test_a_new_epoch_redraws_the_gene_mask_without_touching_the_stored_graph(make_datamodule):
     dm = make_datamodule(n_features=6, mask_strategy="gene", mask_percentage=0.4)
-    original = [data.gene_mask for data in dm.train_masked]
+    original = [data.gene_mask for data in _items(dm, "train")]
 
-    dm.set_epoch(1)
-
-    assert any(not torch.equal(o, d.gene_mask) for o, d in zip(original, dm.train_masked))
+    assert any(not torch.equal(o, d.gene_mask) for o, d in zip(original, _items(dm, "train", epoch=1)))
     assert all("gene_mask" not in stored for stored in dm.train_data.data_list)
 
 
@@ -111,7 +115,7 @@ def test_unmasked_split_gets_no_gene_mask(make_datamodule):
     """Graph-level eval splits pass mask=False and must not be corrupted."""
     dm = make_datamodule(mask_strategy="gene", learning_type="graph")
 
-    for data in dm.val_masked:
+    for data in _items(dm, "val"):
         assert "gene_mask" not in data
         assert not data.mask.any()
 

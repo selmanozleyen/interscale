@@ -1,40 +1,84 @@
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
-from functools import partial
+from dataclasses import dataclass
 from typing import Literal
 
-import lightning.pytorch as pl
 import torch
-from torch_geometric.loader import DataLoader
 from yacs.config import CfgNode as CN
 
-from interscale.data._graph_dataset import GraphDataset, MaskedGraphDataset
-from interscale.geome._prefetch import Prefetch
+from interscale.geome import GraphDataModule as _GeomeDataModule
+from interscale.geome import item_generator
+from interscale.tl.masking import MASK_STRATEGIES, sample_gene_mask, sample_node_mask
 
 
-class GraphDataModule(pl.LightningDataModule):
-    """Lightning DataModule over InterScale contract datasets, masked by :class:`~interscale.data.MaskedGraphDataset`.
+@dataclass
+class Mask:
+    """The reconstruction mask, drawn per graph as an ``item_transform``.
+
+    Train masks depend on ``(seed, epoch, idx)``, so they change every epoch; val/test masks on
+    ``(seed, idx)`` only, so monitored metrics stay comparable across epochs. A dataclass rather
+    than a closure, so worker processes can unpickle it.
+
+    Parameters
+    ----------
+    strategy
+        ``"node"`` writes ``data.mask`` ``[N]``; ``"gene"`` writes ``data.gene_mask`` ``[N, G]`` and
+        ``data.mask`` as its row-wise OR. See :mod:`interscale.tl.masking`.
+    percentage
+        Bernoulli rate, per cell under ``"node"`` and per entry under ``"gene"``.
+    mask_eval
+        Whether val/test are masked: yes for node-level learning (the masked nodes are the targets),
+        no for graph-level learning (masking is train-time augmentation).
+    seed
+        Base seed of the per-item generators.
+    """
+
+    strategy: Literal["node", "gene"] = "node"
+    percentage: float = 0.5
+    mask_eval: bool = True
+    seed: int = 0
+
+    def __post_init__(self):
+        if self.strategy not in MASK_STRATEGIES:
+            raise ValueError(f"mask_strategy must be one of {MASK_STRATEGIES!r}.")
+
+    def __call__(self, data, *, idx: int, epoch: int, split: str):
+        data = copy.copy(data)  # in-memory datasets hand out their stored graph
+        if split != "train" and not self.mask_eval:
+            data.mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+            return data
+        generator = item_generator(self.seed, idx, epoch if split == "train" else None)
+        if self.strategy == "gene":
+            data.gene_mask = sample_gene_mask(data.num_nodes, data.x.shape[1], self.percentage, generator)
+            data.mask = data.gene_mask.any(dim=1)
+        else:
+            data.mask = sample_node_mask(data.num_nodes, self.percentage, generator)
+        return data
+
+
+class GraphDataModule(_GeomeDataModule):
+    """geome's DataModule over InterScale's ``[train, val(, test)]`` datasets, masked by :class:`Mask`.
 
     Parameters
     ----------
     datas
-        ``[train, val]`` or ``[train, val, test]`` :class:`~interscale.data.GraphDataset` s.
+        ``[train, val]`` or ``[train, val, test]`` datasets.
     batch_size
         Graphs per batch.
     num_workers
-        DataLoader worker processes, re-created every epoch (see ``MaskedGraphDataset``). 0, the
-        default, loads batches on a prefetch thread instead, which measured faster on both paths.
+        DataLoader worker processes. 0, the default, loads batches on a prefetch thread instead, which
+        measured faster.
     mask_percentage, mask_strategy, seed
-        Passed to :class:`~interscale.data.MaskedGraphDataset`.
+        See :class:`Mask`; ``seed`` also seeds the per-epoch shuffle of train.
     learning_type
-        ``"node"`` masks every split, since the masked nodes are the targets. ``"graph"`` masks
-        only train, where masking is input augmentation.
+        ``"node"`` masks every split; ``"graph"`` masks only train.
     """
 
     def __init__(
         self,
-        datas: Sequence[GraphDataset],
+        datas: Sequence,
         batch_size: int = 1,
         num_workers: int = 0,
         mask_percentage: float = 0.5,
@@ -42,24 +86,18 @@ class GraphDataModule(pl.LightningDataModule):
         learning_type: Literal["node", "graph"] = "node",
         seed: int = 0,
     ):
-        super().__init__()
         if datas is None or len(datas) not in (2, 3):
             raise ValueError("datas must hold a train and a validation set, and optionally a test set.")
         if learning_type not in ("node", "graph"):
             raise ValueError(f"learning_type must be 'node' or 'graph', got {learning_type!r}.")
-        self.batch_size = batch_size
-        self.num_workers = num_workers
-
+        mask = Mask(mask_strategy, mask_percentage, mask_eval=learning_type == "node", seed=seed)
+        super().__init__(*datas, batch_size=batch_size, item_transform=mask, seed=seed, num_workers=num_workers)
+        self.mask = mask
         self.train_data, self.val_data, *rest = datas
         self.test_data = rest[0] if rest else None
-        masked = partial(MaskedGraphDataset, mask_strategy=mask_strategy, mask_percentage=mask_percentage, seed=seed)
-        eval_mask = learning_type == "node"
-        self.train_masked = masked(self.train_data, resample=True)
-        self.val_masked = masked(self.val_data, enabled=eval_mask)
-        self.test_masked = None if self.test_data is None else masked(self.test_data, enabled=eval_mask)
 
     @classmethod
-    def from_cfg(cls, datas: Sequence[GraphDataset], cfg: CN, num_workers: int = 0) -> GraphDataModule:
+    def from_cfg(cls, datas: Sequence, cfg: CN, num_workers: int = 0) -> GraphDataModule:
         """The datamodule a training run with ``cfg`` uses."""
         return cls(
             datas,
@@ -70,37 +108,3 @@ class GraphDataModule(pl.LightningDataModule):
             learning_type=cfg.dataset.prediction_level,
             seed=cfg.optim.seed,
         )
-
-    def set_epoch(self, epoch: int) -> None:
-        """Select the training masks for ``epoch``; takes effect at the next train iterator."""
-        self.train_masked.epoch = int(epoch)
-
-    def _loader(self, dataset: MaskedGraphDataset, shuffle: bool) -> DataLoader | Prefetch:
-        # Pinned batches copy to the GPU faster and asynchronously (Lightning moves them with
-        # non_blocking=True); with num_workers=0 the pinning runs on the Prefetch thread too.
-        loader = DataLoader(
-            dataset,
-            batch_size=self.batch_size,
-            shuffle=shuffle,
-            num_workers=self.num_workers,
-            pin_memory=torch.cuda.is_available(),
-        )
-        return loader if self.num_workers else Prefetch(loader)
-
-    def train_dataloader(self) -> DataLoader | Prefetch:
-        return self._loader(self.train_masked, shuffle=True)
-
-    def val_dataloader(self) -> DataLoader | Prefetch:
-        return self._loader(self.val_masked, shuffle=False)
-
-    def test_dataloader(self) -> DataLoader | Prefetch:
-        if self.test_masked is None:
-            raise RuntimeError("No test set was given to this datamodule.")
-        return self._loader(self.test_masked, shuffle=False)
-
-
-class SetEpochCallback(pl.Callback):
-    """Calls ``trainer.datamodule.set_epoch`` at every epoch start, before the epoch's iterator exists."""
-
-    def on_train_epoch_start(self, trainer, pl_module):
-        trainer.datamodule.set_epoch(trainer.current_epoch)

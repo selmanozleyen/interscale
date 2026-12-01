@@ -64,7 +64,6 @@ def prepare_a2d_dataset(cfg: CN):
             ),
             preprocess=preprocess,
             transform=transform,
-            save_preprocessed_adata=True,
         )
 
 
@@ -165,7 +164,6 @@ def prepare_geome_dataset(adata, cfg: CN):
             ),
             preprocess=preprocess,
             transform=transform,
-            save_preprocessed_adata=True,
         )
 
         pyg_train = graphs(a2d(split_subset(adata, split_key, "train", label_key)))
@@ -197,5 +195,5 @@ def split_subset(adata, split_key: str, split: str, label_key: str | None = None
 
 
 def graphs(out) -> list:
-    """The graphs from an ``Ann2Data`` call: geome returned ``(graphs, extras)``, newer geome a list."""
-    return out[0] if isinstance(out, tuple) else out
+    """The graphs from an ``Ann2Data`` call: geome <= 0.0.3 returns ``(graphs, extras)``, newer geome a generator."""
+    return list(out[0] if isinstance(out, tuple) else out)

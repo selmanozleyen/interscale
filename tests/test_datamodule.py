@@ -1,83 +1,63 @@
+import pickle
+
 import torch
-from torch_geometric.loader import DataLoader
 
-from interscale.data import InMemoryGraphDataset, MaskedGraphDataset
-from interscale.data._datamodule import SetEpochCallback
+from interscale.data import InMemoryGraphDataset, Mask
 
 
-def _masks(dataset) -> list[torch.Tensor]:
-    return [dataset[i].mask for i in range(len(dataset))]
+def _dataset(make_graph):
+    return InMemoryGraphDataset([make_graph(30, 3) for _ in range(4)], var_names=["a", "b", "c"])
 
 
-def test_train_mask_is_stable_within_an_epoch_and_changes_across_epochs(make_datamodule):
-    dm = make_datamodule(mask_percentage=0.5)
-
-    epoch0 = _masks(dm.train_masked)
-    assert all(torch.equal(a, b) for a, b in zip(epoch0, _masks(dm.train_masked), strict=True))
-
-    dm.set_epoch(1)
-    epoch1 = _masks(dm.train_masked)
-    assert any(not torch.equal(a, b) for a, b in zip(epoch0, epoch1, strict=True))
-
-    dm.set_epoch(0)
-    assert all(torch.equal(a, b) for a, b in zip(epoch0, _masks(dm.train_masked), strict=True))
+def _masks(mask, dataset, split, epoch=0) -> list[torch.Tensor]:
+    return [mask(dataset[i], idx=i, epoch=epoch, split=split).mask for i in range(len(dataset))]
 
 
-def test_val_and_test_masks_do_not_depend_on_the_epoch(make_datamodule):
-    dm = make_datamodule(mask_percentage=0.5)
-    val, test = _masks(dm.val_masked), _masks(dm.test_masked)
-
-    for epoch in range(1, 5):
-        dm.set_epoch(epoch)
-        assert all(torch.equal(a, b) for a, b in zip(val, _masks(dm.val_masked), strict=True))
-        assert all(torch.equal(a, b) for a, b in zip(test, _masks(dm.test_masked), strict=True))
+def _same(a, b) -> bool:
+    return all(torch.equal(x, y) for x, y in zip(a, b, strict=True))
 
 
-def test_stored_graphs_are_never_mutated(make_datamodule):
-    dm = make_datamodule(mask_percentage=0.5)
-    stored = dm.train_data.data_list[0]
+def test_train_masks_depend_on_the_epoch(make_graph):
+    dataset, mask = _dataset(make_graph), Mask(percentage=0.5, seed=7)
+    epoch0 = _masks(mask, dataset, "train")
+
+    assert _same(epoch0, _masks(mask, dataset, "train"))
+    assert not _same(epoch0, _masks(mask, dataset, "train", epoch=1))
+
+
+def test_val_and_test_masks_do_not(make_graph):
+    dataset, mask = _dataset(make_graph), Mask(percentage=0.5, seed=7)
+
+    for split in ("val", "test"):
+        assert _same(_masks(mask, dataset, split), _masks(mask, dataset, split, epoch=4))
+
+
+def test_stored_graphs_are_never_mutated(make_graph):
+    stored = make_graph(30, 3)
     x_before = stored.x.clone()
 
-    item = dm.train_masked[0]
+    item = Mask(percentage=0.5)(stored, idx=0, epoch=0, split="train")
 
     assert "mask" not in stored
-    assert item is not stored
     assert item.x.data_ptr() == stored.x.data_ptr(), "items must share the stored tensors, not copy them"
     assert torch.equal(stored.x, x_before)
 
 
-def test_graph_level_eval_splits_are_not_masked(make_datamodule):
-    dm = make_datamodule(mask_percentage=0.5, learning_type="graph")
+def test_graph_level_eval_splits_are_not_masked(make_graph):
+    graph, mask = make_graph(30, 3), Mask(percentage=0.5, mask_eval=False)
 
-    assert dm.train_masked[0].mask.any()
-    assert not dm.val_masked[0].mask.any()
-    assert not dm.test_masked[0].mask.any()
-
-
-def test_the_epoch_reaches_worker_processes(make_graph):
-    """Workers get a pickled copy of the dataset when the epoch's iterator is created, so the
-    masks they draw must equal the ones drawn in the main process for the same epoch."""
-    graphs = [make_graph(30, 3) for _ in range(6)]
-    masked = MaskedGraphDataset(InMemoryGraphDataset(graphs, var_names=["a", "b", "c"]), resample=True, seed=7)
-    masked.epoch = 3
-    expected = _masks(masked)
-
-    loader = DataLoader(masked, batch_size=1, shuffle=False, num_workers=2)
-    received = [batch.mask for batch in loader]
-
-    assert all(torch.equal(a, b) for a, b in zip(expected, received, strict=True))
+    assert mask(graph, idx=0, epoch=0, split="train").mask.any()
+    assert not mask(graph, idx=0, epoch=0, split="val").mask.any()
 
 
-def test_set_epoch_callback_sets_the_trainer_epoch(make_datamodule):
-    dm = make_datamodule(mask_percentage=0.5)
+def test_workers_draw_the_same_masks(make_datamodule):
+    """Worker processes unpickle the mask, so they must draw what the main process draws."""
+    dm = make_datamodule(mask_percentage=0.5, num_workers=2)
+    mask = pickle.loads(pickle.dumps(dm.val_dataloader().dataset.item_transform))
 
-    class _StubTrainer:
-        datamodule = dm
-        current_epoch = 4
+    received = [batch.mask for batch in dm.val_dataloader()]
 
-    SetEpochCallback().on_train_epoch_start(_StubTrainer(), pl_module=None)
-
-    assert dm.train_masked.epoch == 4
+    assert _same(_masks(mask, dm.val_data, "val"), received)
 
 
 def test_prefetch_yields_the_plain_loaders_batches(make_datamodule):

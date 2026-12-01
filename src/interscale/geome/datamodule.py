@@ -117,7 +117,7 @@ class GraphDataModule(pl.LightningDataModule):
         }
         if not self.datasets:
             raise ValueError("pass at least one dataset.")
-        for attr in ("var_names", "categories"):
+        for attr in ("var_names", "class_names"):
             values = {
                 name: getattr(ds, attr) for name, ds in self.datasets.items() if getattr(ds, attr, None) is not None
             }

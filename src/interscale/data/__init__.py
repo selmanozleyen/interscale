@@ -1,22 +1,23 @@
-from ._build import build_graph_datasets, load_graph_datasets
-from ._datamodule import GraphDataModule
-from ._graph_dataset import GraphDataset, InMemoryGraphDataset, MaskedGraphDataset
-from ._zarr_store import (
-    ZarrGraphDataset,
+from ._build import (
+    ConcatGraphDataset,
+    build_graph_datasets,
     graph_store_path,
-    open_graph_store,
-    write_graph_store,
+    load_graph_datasets,
+    open_graph_stores,
+    write_graph_stores,
 )
+from ._datamodule import GraphDataModule, Mask
+from ._graph_dataset import GraphDataset, InMemoryGraphDataset
 
 __all__ = [
+    "ConcatGraphDataset",
     "GraphDataModule",
     "GraphDataset",
     "InMemoryGraphDataset",
-    "MaskedGraphDataset",
-    "ZarrGraphDataset",
+    "Mask",
     "build_graph_datasets",
-    "load_graph_datasets",
     "graph_store_path",
-    "open_graph_store",
-    "write_graph_store",
+    "load_graph_datasets",
+    "open_graph_stores",
+    "write_graph_stores",
 ]
