@@ -15,7 +15,7 @@ from interscale.tl import prepare_geome_dataset
 def _write(adata, cfg, path, x="X"):
     kwargs = {k: v for k, v in dict(cfg.dataset.spatial_neigbors_kwargs).items() if k != "library_key"}
     return write_ordered(
-        adata, path, by=["split", "sample"], matrices=(x,), obs=("ct",), obsm=("obsm/spatial",),
+        adata, path, by=["split", "sample"], matrices=(x,), obs=("ct",), obsm=("obsm.spatial",),
         obsp={"spatial_connectivities": neighbors(**kwargs)},
     )  # fmt: skip
 
