@@ -205,6 +205,14 @@ def load_graph_datasets(cfg: CN) -> list:
     """
     if not cfg.dataset.graph_store_dir:
         return build_graph_datasets(load_training_adata(cfg), cfg)
+    return open_graph_stores(ensure_graph_stores(cfg), cfg)
+
+
+def ensure_graph_stores(cfg: CN) -> Path:
+    """The stores of ``cfg`` at :func:`graph_store_path`, written now unless they exist.
+
+    What ``python -m interscale.preprocess`` runs ahead of training; training then only reuses them.
+    """
     path = graph_store_path(cfg.dataset.graph_store_dir, cfg)
     if all((path / f"{key}.zarr").exists() for key in cfg.dataset.sample_key):
         print(f"Reusing graph stores {path}")
@@ -212,4 +220,4 @@ def load_graph_datasets(cfg: CN) -> list:
         print(f"Writing graph stores {path}")
         noise = cfg.dataset.segmentation_robustness is not None
         write_graph_stores(load_training_adata(cfg) if noise else cfg.dataset.h5ad_data, cfg, path)
-    return open_graph_stores(path, cfg)
+    return path

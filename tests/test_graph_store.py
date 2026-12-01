@@ -9,6 +9,7 @@ from interscale.data import (
     GraphDataModule,
     _build,
     build_graph_datasets,
+    ensure_graph_stores,
     graph_store_path,
     load_graph_datasets,
     open_graph_stores,
@@ -109,6 +110,18 @@ def test_load_graph_datasets_trains_out_of_core(make_cfg, make_spatial_adata, tm
     model = LocalModel(datasets[0], cfg)
     model.train(max_epochs=2, datamodule=GraphDataModule.from_cfg(datasets, cfg), enable_progress_bar=False)
     assert model.is_trained_
+
+
+def test_preprocess_writes_the_stores_training_reuses(make_cfg, make_spatial_adata, tmp_path, monkeypatch):
+    """``preprocess.py`` (``ensure_graph_stores``) writes the stores ahead of training, which only opens them."""
+    make_spatial_adata().write_h5ad(tmp_path / "in.h5ad")
+    cfg = make_cfg(task="regression", extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad")])
+
+    path = ensure_graph_stores(cfg)
+    monkeypatch.setattr(_build, "write_graph_stores", lambda *a, **k: pytest.fail("rewrote existing stores"))
+
+    assert path == graph_store_path(cfg.dataset.graph_store_dir, cfg)
+    assert len(load_graph_datasets(cfg)[0]) > 0
 
 
 def test_segmentation_noise_builds_the_store_from_memory(make_cfg, make_spatial_adata, monkeypatch):
