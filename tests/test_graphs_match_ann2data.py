@@ -24,7 +24,7 @@ def _write(adata, cfg, path, x="X"):
 def test_graphs_match_ann2data(make_cfg, make_spatial_adata, tmp_path, sparse, layer):
     cfg = make_cfg(extra=["dataset.layer_key", layer])
     reference, _ = prepare_geome_dataset(make_spatial_adata(sparse=sparse), cfg)
-    x = "X" if layer is None else f"layers/{layer}"
+    x = "X" if layer is None else f"layers.{layer}"
     path = _write(make_spatial_adata(sparse=sparse), cfg, tmp_path / "o.zarr", x=x)
 
     for split, graphs in zip(("train", "val", "test"), reference, strict=True):
