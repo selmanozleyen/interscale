@@ -45,16 +45,18 @@ import torch
 import zarr
 from anndata import AnnData
 from anndata.io import read_elem, sparse_dataset
+
+# Private anndata_ooc API; it goes away when write_ordered + GraphDataset replace this store.
+from anndata_ooc._zarr import Appender as _Appender
+from anndata_ooc._zarr import gather as _gather
+from anndata_ooc._zarr import read_runs as _read_runs
+from anndata_ooc._zarr import runs as _runs
 from torch_geometric.data import Data
 from torch_geometric.utils import from_scipy_sparse_matrix
 from yacs.config import CfgNode as CN
 from zarr.core.sync import sync
 
 from interscale.data._graph_dataset import GraphDataset
-from interscale.ooc._zarr import Appender as _Appender
-from interscale.ooc._zarr import gather as _gather
-from interscale.ooc._zarr import read_runs as _read_runs
-from interscale.ooc._zarr import runs as _runs
 
 #: Bump when the layout or the way graphs are built changes, so old stores stop matching.
 STORE_VERSION = 3

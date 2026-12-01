@@ -1,4 +1,6 @@
+import ast
 from contextlib import nullcontext
+from pathlib import Path
 
 import anndata as ad
 import numpy as np
@@ -8,13 +10,25 @@ import torch
 import zarr
 from anndata.acc import A
 from anndata.experimental import read_lazy as anndata_read_lazy
+from anndata_ooc import Partition, read_matrices_lazy, write_ordered
 from lightning.fabric.utilities.data import _set_sampler_epoch
 
 from interscale.data import ZarrGraphDataset, write_graph_store
 from interscale.geome import GraphDataModule, GraphDataset, item_generator, neighbors
-from interscale.ooc import Partition, read_matrices_lazy, write_ordered
 
 KEYS = ("x", "edge_index", "y", "source_row")
+
+
+def test_geome_imports_nothing_from_interscale():
+    """So the folder can move to the geome package unchanged."""
+    imported = set()
+    for file in (Path(__file__).parents[1] / "src" / "interscale" / "geome").glob("*.py"):
+        for node in ast.walk(ast.parse(file.read_text())):
+            if isinstance(node, ast.Import):
+                imported |= {a.name for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                imported.add(node.module)
+    assert {m for m in imported if m.split(".")[0] == "interscale"} == set()
 
 
 def _neighbors(cfg):

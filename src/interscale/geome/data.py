@@ -1,4 +1,4 @@
-"""One PyG graph per part of a :class:`~interscale.ooc.Partition`.
+"""One PyG graph per part of a :class:`~anndata_ooc.Partition`.
 
 Staged in InterScale until it moves to geome.
 """
@@ -12,13 +12,10 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 import torch
+from anndata_ooc import SPLITS, Field, Partition, obs_column, to_path
 from torch_geometric.data import Data
 from torch_geometric.data import Dataset as PygDataset
 from torch_geometric.utils import from_scipy_sparse_matrix
-
-from interscale.ooc import Field, Partition
-from interscale.ooc._fields import obs_column, to_path
-from interscale.ooc._partition import SPLITS
 
 
 def _dense(block) -> np.ndarray:
@@ -29,15 +26,15 @@ class GraphDataset(PygDataset):
     """The parts of a partition as graphs, one :class:`~torch_geometric.data.Data` per part.
 
     Each graph has ``x`` (``[N, G]`` float32), ``edge_index`` from the part's block of ``obsp[edges]``,
-    ``source_row`` (the cells' rows in the file :func:`~interscale.ooc.write_ordered` read, else in the
+    ``source_row`` (the cells' rows in the file :func:`~anndata_ooc.write_ordered` read, else in the
     partitioned source), a one-hot ``y`` if ``y`` is given, and one attribute per ``extra`` entry.
     :meth:`__getitems__`, which a DataLoader calls per batch, reads every array once for the whole batch.
 
     Parameters
     ----------
     partition
-        A :class:`~interscale.ooc.Partition`, or a path to a store written by
-        :func:`~interscale.ooc.write_ordered`.
+        A :class:`~anndata_ooc.Partition`, or a path to a store written by
+        :func:`~anndata_ooc.write_ordered`.
     x
         Node features: ``"X"``, ``A.layers["k"]``, ``"layers.k"`` or ``"layers/k"``.
     y

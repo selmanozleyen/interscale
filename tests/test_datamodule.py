@@ -81,7 +81,7 @@ def test_set_epoch_callback_sets_the_trainer_epoch(make_datamodule):
 
 
 def test_prefetch_yields_the_plain_loaders_batches(make_datamodule):
-    from interscale.ooc import Prefetch
+    from interscale.geome._prefetch import Prefetch
 
     dm = make_datamodule(mask_percentage=0.5)  # num_workers=0 -> prefetched
     loader = dm.val_dataloader()
@@ -95,7 +95,7 @@ def test_prefetch_releases_its_thread_on_early_exit_and_forwards_errors():
 
     import pytest
 
-    from interscale.ooc import Prefetch
+    from interscale.geome._prefetch import Prefetch
 
     before = threading.active_count()
     for _ in Prefetch(range(1000), depth=2):

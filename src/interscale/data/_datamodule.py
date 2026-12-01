@@ -10,7 +10,7 @@ from torch_geometric.loader import DataLoader
 from yacs.config import CfgNode as CN
 
 from interscale.data._graph_dataset import GraphDataset, MaskedGraphDataset
-from interscale.ooc import Prefetch
+from interscale.geome._prefetch import Prefetch
 
 
 class GraphDataModule(pl.LightningDataModule):

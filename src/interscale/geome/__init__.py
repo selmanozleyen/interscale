@@ -1,7 +1,7 @@
-"""Staging area for geome: graphs from the parts of a :class:`~interscale.ooc.Partition`.
+"""Staging area for geome: graphs from the parts of a :class:`~anndata_ooc.Partition`.
 
-Kept inside InterScale until it moves to the geome package. It builds on :mod:`interscale.ooc` (the
-out-of-core toolbox, a separate package later) and never imports the rest of InterScale.
+Kept inside InterScale until it moves to the geome package. It builds on :mod:`anndata_ooc` (the
+out-of-core toolbox) and never imports the rest of InterScale.
 
 - :class:`GraphDataset` -- one PyG graph per part.
 - :class:`GraphDataModule` -- Lightning loaders over PyG datasets, with an epoch-aware item transform.

@@ -28,6 +28,7 @@ classifiers = [
 dynamic = [ "version" ]
 dependencies = [
   "anndata>=0.13",                          # anndata.acc accessors (interscale.geome)
+  "anndata-ooc",
   "fast-array-utils[accel]",
   "geome",
   "lightning>=2",
@@ -118,6 +119,9 @@ envs.hatch-test.dependency-groups = [ "dev", "test" ]
 # from either location, so take it from git and keep scanpy uncapped here. uv.lock pins the
 # exact commit. Drop this once squidpy > 1.8.3 is on PyPI and bump the floor instead.
 sources.squidpy = { git = "https://github.com/scverse/squidpy", branch = "main" }
+# anndata-ooc (the out-of-core toolbox split out of InterScale) is not on PyPI yet; it is expected as a
+# sibling checkout. Replace with a git source, then a version bound, once it is published.
+sources.anndata-ooc = { path = "../anndata-ooc", editable = true }
 
 # geome declares torch-cluster/torch-scatter/torch-sparse, but neither geome nor InterScale
 # imports them, and torch-geometric >= 2.3 covers everything they provide. PyPI carries only

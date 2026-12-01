@@ -1,4 +1,4 @@
-"""Neighbour graphs computed per part, for :func:`interscale.ooc.write_ordered`'s ``obsp``."""
+"""Neighbour graphs computed per part, for :func:`anndata_ooc.write_ordered`'s ``obsp``."""
 
 from __future__ import annotations
 

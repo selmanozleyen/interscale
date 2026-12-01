@@ -14,7 +14,7 @@ from torch.utils.data import Dataset as TorchDataset
 from torch.utils.data import Sampler
 from torch_geometric.loader import DataLoader
 
-from interscale.ooc import Prefetch
+from ._prefetch import Prefetch
 
 
 def item_generator(seed: int, idx: int, epoch: int | None = None) -> torch.Generator:
@@ -86,7 +86,7 @@ class GraphDataModule(pl.LightningDataModule):
     seed
         Seeds the per-epoch shuffle of train.
     prefetch
-        Batches loaded ahead on a background thread (:class:`~interscale.ooc.Prefetch`) when
+        Batches loaded ahead on a background thread when
         ``num_workers == 0``; 0 disables it.
     num_workers
         DataLoader worker processes; the default 0 uses the prefetch thread instead, which is faster
