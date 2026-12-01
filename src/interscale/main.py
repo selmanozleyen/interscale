@@ -1,5 +1,4 @@
 import argparse
-import warnings
 from pathlib import Path
 
 from interscale.config import load_config
@@ -7,11 +6,6 @@ from interscale.config.cli import add_config_args, print_registry, resolve_cfg_f
 from interscale.data import GraphDataModule, load_graph_datasets
 from interscale.model import MODEL_CLASSES
 from interscale.tl import set_full_reproducibility
-
-# geome calls the deprecated `sq.gr.spatial_neighbors` entrypoint; silence its
-# FutureWarnings so they don't flood the training logs.
-warnings.filterwarnings("ignore", category=FutureWarning, message=r".*spatial_neighbors.*")
-warnings.filterwarnings("ignore", category=FutureWarning, message=r".*n_neighs.*")
 
 
 def build_run(cfg, model_type: str):
@@ -64,11 +58,6 @@ if __name__ == "__main__":
         choices=list(MODEL_CLASSES),
         help="The model type: LocalModel, GlobalModel or CombinedModel.",
     )
-    parser.add_argument(
-        "--zarrs",
-        action="store_true",
-        help="Read graph stores through the zarrs codec pipeline (pip install zarrs).",
-    )
     args = parser.parse_args()
 
     if args.list_pairs:
@@ -79,16 +68,4 @@ if __name__ == "__main__":
     if args.model_type is None:
         parser.error("--model_type is required (LocalModel, GlobalModel or CombinedModel).")
 
-    if args.zarrs:
-        import zarr
-        import zarrs  # noqa: F401
-
-        zarr.config.set(
-            {
-                "codec_pipeline.path": "zarrs.ZarrsCodecPipeline",
-                # per-array open-file LRU: no metadata round trip per shard read on Lustre. 32 x ~27 arrays
-                # stays under ulimit -n 1024. Read by zarrs > 0.2.3 (zarrs-python#181), ignored before.
-                "codec_pipeline.file_handle_cache_size": 32,
-            }
-        )
     main(resolve_cfg_from_args(args, parser=parser), args.model_type)
