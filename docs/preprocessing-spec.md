@@ -38,7 +38,7 @@ The graphs that training sees must stay **identical** to today's (`build_graph_d
 | one store per `sample_key` entry | one pipeline branch per sample key |
 | `graph_store_fingerprint`, `STORE_VERSION`, `graph_store_path`, "Reusing graph stores" | Nextflow `-resume` |
 | `graph_store_shard_rows` | the order step's sharding |
-| `matrices=[x]`, `obs=[label]`, `obsm=[spatial, embeddings]` (only what training needs) | every field is carried, `obsp` included (avs's reindex semantics) |
+| `matrices=[x]`, `obs=[label]`, `obsm=[spatial, embeddings]` (only what training needs) | every field is carried except `obsp`, which the order step refuses (avs's reindex semantics) |
 | segmentation noise (`load_training_adata`, in memory) | **not covered**; it stays on the in-memory path (see "Not covered") |
 
 ### Neighbours per graph are one squidpy call
@@ -79,8 +79,9 @@ The order comes **before** the neighbours, for two reasons:
 - Computed on the ordered base, the matrix is block-diagonal in graph order. That is the layout geome reads edges
   from: each graph's rows are one run of `indptr`.
 
-The other order (neighbours, then the order step) also works, because the order step permutes an `obsp` on both
-axes and a neighbour graph stays correct when relabelled. It only costs a copy of the matrix.
+The order step therefore never sees an `obsp` and does not support one: a base that has one fails before the step
+runs, naming the keys. Reordering it would mean remapping every column index through the inverse permutation, which
+nothing in this chain needs.
 
 ## Modules
 
@@ -91,8 +92,8 @@ Declarations in avs's `meta.yml` format, under `modules/<tool>/<name>/meta.yml`.
 ```yaml
 name: order
 description: >
-  Rows ordered so every value of `by` is one contiguous run, out of core, sharded; every field carried, obsp
-  permuted on both axes. Optionally drops cells with no expression. Names each part in `out`.
+  Rows ordered so every value of `by` is one contiguous run, out of core, sharded; every field carried. Refuses a
+  base with obsp (run neighbour steps after it). Optionally drops cells with no expression. Names each part in `out`.
 anndata:
   reindexes: obs
   params: [by, row_filter, out]
@@ -109,19 +110,17 @@ no package behind it. It computes the permutation in memory from `obs` (filter, 
 categories, as `write_ordered` orders today) and writes the base in that order. There are two implementations, and
 the benchmark below picks one:
 
-- **anndata alone.** `ad.experimental.read_lazy(base)[perm]` reorders `X`, `layers`, `obsm` and both axes of `obsp`
-  as dask arrays. `write_zarr` refuses the lazy `obs`/`var` (anndata 0.13.4: "Writing AnnData objects with a
-  Dataset2D not supported yet"), so the script rebuilds `ad.AnnData(X=..., obs=obs.to_memory(), var=..., obsm=...,
-  obsp=...)` from the lazy arrays and writes that with `auto_shard_zarr_v3`. Checked on 5,000 cells with sparse `X`
-  and an `obsp`: equal to `a[perm]` for `X`, `obsp` and `obs`, and `X` stays sparse. About 20 lines. Untested at
+- **anndata alone.** `ad.experimental.read_lazy(base)[perm]` reorders `X`, `layers` and `obsm` as dask arrays. `write_zarr` refuses the lazy `obs`/`var` (anndata 0.13.4: "Writing AnnData objects with a
+  Dataset2D not supported yet"), so the script rebuilds `ad.AnnData(X=..., obs=obs.to_memory(), var=..., obsm=...)`
+  from the lazy arrays and writes that with `auto_shard_zarr_v3`. Checked on 5,000 cells with sparse `X`: equal to
+  `a[perm]` for `X` and `obs`, and `X` stays sparse. About 20 lines. Untested at
   scale: indexing by a permutation can make every output chunk gather from many input chunks.
 - **`write_ordered`'s code, moved in.** It streams row blocks, so its memory is bounded, and it wrote vannan25's
-  store in 70–100 s. It needs `obsp` support (remap column indices through the inverse permutation, drop filtered
-  columns), every field carried, and the nullable-strings setting moved inside, and it loses `obsp=fn`.
+  store in 70–100 s, and is the likely winner. It needs every field carried except `obsp` (`var`, `varm`, `varp`
+  and `uns` copied as they are) and the nullable-strings setting moved inside, and it loses `obsp=fn`.
 
 The script also checks that the result's fields equal the view's fields plus the declared writes, the same check as
-`fields._writes`. This step replaces avs's in-memory `write_base` for every `reindexes` module (the ponytail note
-there), not only for ordering.
+`fields._writes`. avs's other `reindexes` modules (e.g. `scanpy/filter_cells`) keep its in-memory `write_base`.
 
 ### `squidpy/spatial_neighbors_radius` (exists in avs)
 
