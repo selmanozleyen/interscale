@@ -4,11 +4,14 @@ orphan: true
 
 # Specification: InterScale preprocessing as declared pipeline steps
 
-Status: draft, 2026-12-01. InterScale's side (requirements 1–3 below) is implemented on `so/preprocess-store`;
-the pipeline, anndata-virtual-steps and geome parts are not.
+Status: draft, 2026-12-01. InterScale's side (requirements 1–3 below) is implemented on `so/preprocess-store`
+ahead of the vannan25 acceptance checks; the pipeline, anndata-virtual-steps and geome parts are not. Until the
+pipeline exists, stores for `dataset.graph_store` must be written by hand in the same layout (the
+`write_graph_stores` fixture in `conftest.py` shows it).
 
 Builds on [anndata-virtual-steps](https://github.com/selmanozleyen/anndata-virtual-steps) (avs, `main` at `df2aa5b`).
-It replaces `python -m interscale.preprocess` (branch `so/preprocess-store`) with steps of a Nextflow pipeline. Read
+It replaces the store writing that `python -m interscale.preprocess` did (removed on `so/preprocess-store`) with
+steps of a Nextflow pipeline. Read
 the avs README first, because this spec uses its terms:
 
 - **base**: an immutable AnnData.
@@ -26,12 +29,12 @@ and writes. InterScale stops writing stores itself:
 
 Nextflow's `-resume` caching replaces the fingerprint, and a squidpy module replaces the neighbour code.
 
-The graphs that training sees must stay **identical** to today's (`build_graph_datasets` in memory, and
-`write_graph_stores` through the stores).
+The graphs that training sees must stay **identical** to those of `build_graph_datasets` in memory, and to those
+of the stores InterScale used to write.
 
-## What `interscale.preprocess` does today, and where each part goes
+## What `interscale.preprocess` did, and where each part goes
 
-| today (`data/_build.py`) | becomes |
+| before (`data/_build.py` at `33956ae`) | becomes |
 | --- | --- |
 | `remove_zero_expression_cells` (drop cells whose `X` row sums to 0) | `row_filter="nonzero"` of the order step |
 | `write_ordered(by=[split_key, key])`: rows ordered so every graph is one contiguous run | **`ORDER`**, a `reindexes: obs` step whose script lives in the pipeline |
@@ -44,8 +47,8 @@ The graphs that training sees must stay **identical** to today's (`build_graph_d
 
 ### Neighbours per graph are one squidpy call
 
-A graph is the cells of one `[split_key, sample_key]` value. Today, `_graph_neighbors` loops over the graphs and
-calls squidpy once per graph. It gives the same matrix as one call with `library_key` set to a column that names
+A graph is the cells of one `[split_key, sample_key]` value. InterScale used to loop over the graphs
+(`_graph_neighbors`, now replaced by `add_graphs`) and call squidpy once per graph. It gives the same matrix as one call with `library_key` set to a column that names
 each graph:
 
 ```python
@@ -54,7 +57,7 @@ sq.gr.spatial_neighbors_radius(adata, library_key="graph", radius=r)
 ```
 
 Checked on 3,000 cells: 8 graphs, with samples split across train and val, using squidpy 1.8.4. The radius and kNN
-modes both gave the same nnz as `_graph_neighbors` and a maximum difference of 0. So the order step writes
+modes both gave the same nnz as the per-graph loop and a maximum difference of 0. So the order step writes
 `obs.graph`, and the neighbour step is avs's existing `squidpy/spatial_neighbors_radius` module.
 
 `spatial_neigbors_kwargs.library_key` stays ignored, as it is today (`_neighbors_kwargs` drops it).
@@ -217,7 +220,7 @@ project.
    module scripts in sequence (`order/run.py`, `run_step.py squidpy/spatial_neighbors_radius`,
    `virtual_compose.py`) and checks that the `[train, val, test]` datasets from the composed store equal
    `build_graph_datasets` in memory, graph by graph. That means the same `x`, `y` and `edge_index`, with graphs
-   matched by `(split, sample)`. It is the same shape of test as `tests/test_graphs_match_ann2data.py`.
+   matched by `(split, sample)`. It is the same shape of test as `tests/test_graph_store.py::test_graphs_match_ann2data`.
 2. **Same training on vannan25 (A100, 3 epochs).** Val MSE 0.8656 and test r 0.0209, as in every run so far.
    Steady-state time per epoch from the composed refs should be at most about 11.5 s, against 10.8 s from today's
    sharded store and 9.3 s in memory.
@@ -256,4 +259,4 @@ project.
 3. geome requirement 1.
 4. Acceptance check 1, local.
 5. Acceptance checks 2–3, vannan25 on the cluster.
-6. InterScale requirements 1–3 (done).
+6. InterScale requirements 1–3 (done, ahead of steps 1–5).

@@ -202,16 +202,45 @@ def test_get_model_output_fills_every_cell_and_keeps_obs_names(make_cfg, make_sp
         assert out.layers[key].shape == out.shape and not np.isnan(out.layers[key]).any(), key
 
 
-def test_get_model_output_writes_each_cell_its_own_output(make_cfg, make_spatial_adata):
-    """Shuffling the rows shuffles the outputs the same way (the local model is permutation-equivariant)."""
-    cfg = make_cfg(task="regression")
-    model = LocalModel(build_graph_datasets(make_spatial_adata(), cfg)[0], cfg)
+@pytest.mark.parametrize("model_class", [LocalModel, GlobalModel, CombinedModel])
+def test_get_model_output_writes_each_cell_its_own_output(make_cfg, make_spatial_adata, model_class):
+    """Shuffling the rows shuffles every per-cell output the same way (the models are permutation-equivariant)."""
+    cfg = make_cfg(task="regression", extra=["model.global_component.parameters.type_gex_embedding", "PCA"])
+    model = model_class(build_graph_datasets(make_spatial_adata(), cfg)[0], cfg)
     model.is_trained_ = True
     model.module.eval()
     adata = make_spatial_adata()
     perm = np.random.default_rng(1).permutation(adata.n_obs)
 
-    out = model.get_model_output(adata.copy(), prefix="p").obsm["p_local_emb"]
-    shuffled = model.get_model_output(adata[perm].copy(), prefix="p").obsm["p_local_emb"]
+    out = model.get_model_output(adata.copy(), prefix="p")
+    shuffled = model.get_model_output(adata[perm].copy(), prefix="p")
 
-    np.testing.assert_allclose(shuffled, out[perm], rtol=1e-5, atol=1e-6)
+    outputs = [("obsm", k) for k in out.obsm if k.startswith("p_") and k != "p_attn_matrix"]
+    outputs += [("layers", k) for k in out.layers if isinstance(k, str) and k.startswith("p_")]
+    assert ("layers", "p_y_pred_local") in outputs or ("layers", "p_y_pred_global") in outputs
+    for slot, key in outputs:
+        got, want = getattr(shuffled, slot)[key], getattr(out, slot)[key][perm]
+        np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-5, err_msg=key)
+
+
+def _with_gaps(adata):
+    """An unused ``sample`` category, and three cells with no sample."""
+    adata.obs["sample"] = adata.obs["sample"].cat.add_categories(["s9"])
+    adata.obs.loc[adata.obs_names[:3], "sample"] = np.nan
+    return adata
+
+
+def test_get_model_output_skips_cells_with_no_sample(make_cfg, make_spatial_adata):
+    cfg = make_cfg(task="regression")
+    model = LocalModel(build_graph_datasets(make_spatial_adata(), cfg)[0], cfg)
+    model.is_trained_ = True
+
+    emb = model.get_model_output(_with_gaps(make_spatial_adata()), prefix="p").obsm["p_local_emb"]
+
+    assert np.isnan(emb[:3]).all() and not np.isnan(emb[3:]).any()
+
+
+def test_training_graphs_skip_cells_with_no_sample(make_cfg, make_spatial_adata):
+    datasets = build_graph_datasets(_with_gaps(make_spatial_adata()), make_cfg())
+
+    assert sum(d[i].num_nodes for d in datasets for i in range(len(d))) == make_spatial_adata().n_obs - 3

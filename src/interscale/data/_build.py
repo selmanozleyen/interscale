@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+import scipy.sparse as sp
 from anndata import AnnData
 from anndata.acc import A
 from geome import GraphDataset, graph_rows
@@ -82,9 +84,6 @@ class ConcatGraphDataset(ConcatDataset):
         return sum(d.label_counts(level) for d in self.datasets)
 
 
-# In memory: InterScale prepares the AnnData.
-
-
 def load_training_adata(cfg: CN) -> AnnData:
     """Read ``cfg.dataset.h5ad_data``, drop cells with no expression and apply
     ``cfg.dataset.segmentation_robustness`` (``[node_fraction, overflow_fraction]``) if set.
@@ -108,20 +107,29 @@ def load_training_adata(cfg: CN) -> AnnData:
     return adata
 
 
-def add_graphs(adata: AnnData, cfg: CN) -> None:
-    """Add ``obsp[f"{key}_connectivities"]`` (and squidpy's ``_distances``, ``uns``) for each sample key, in place.
+def _connectivities(adata: AnnData, groups: pd.Series, cfg: CN) -> sp.csr_matrix:
+    """``n_obs x n_obs`` neighbours that never cross values of ``groups`` (one value per row of ``adata``).
 
-    One squidpy call per key, with each ``[split_key, key]`` value as a library, so neighbours never cross
-    graphs: the same call as the pipeline's neighbour step, and the same graphs as building each one alone.
+    One squidpy call with the groups as libraries, the same graphs as building each group alone. Rows whose group
+    is missing get no neighbours, and unused categories are ignored. ``adata`` is not changed.
     """
-    split = adata.obs[cfg.dataset.split_key].astype(str)
+    keep = np.flatnonzero(groups.notna().to_numpy())
+    libraries = pd.Categorical(groups.iloc[keep].astype(str))
+    part = AnnData(obs=pd.DataFrame({"library": libraries}), obsm={"spatial": np.asarray(adata.obsm["spatial"])[keep]})
+    conn = sp.coo_matrix(spatial_graph(part, library_key="library", copy=True, **_neighbors_kwargs(cfg))[0])
+    n = adata.n_obs
+    return sp.csr_matrix((conn.data, (keep[conn.row], keep[conn.col])), shape=(n, n))
+
+
+def add_graphs(adata: AnnData, cfg: CN) -> None:
+    """Add ``obsp[f"{key}_connectivities"]`` for each sample key, in place: neighbours within each
+    ``[split_key, key]`` value, the same call as the pipeline's neighbour step.
+    """
+    split = adata.obs[cfg.dataset.split_key]
     for key in cfg.dataset.sample_key:
-        library = f"_{key}_graph"
-        adata.obs[library] = (split + "/" + adata.obs[key].astype(str)).astype("category")
-        try:
-            spatial_graph(adata, library_key=library, key_added=key, **_neighbors_kwargs(cfg))
-        finally:
-            del adata.obs[library]
+        sample = adata.obs[key]
+        groups = (split.astype(str) + "/" + sample.astype(str)).where(split.notna() & sample.notna())
+        adata.obsp[f"{key}_connectivities"] = _connectivities(adata, groups, cfg)
 
 
 def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
@@ -134,26 +142,22 @@ def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
 def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
     """``(rows, graph)`` for every value of the first sample key, for ``get_model_output``.
 
-    As ``main``'s inference: one graph per value of ``cfg.dataset.sample_key[0]`` over all of its cells, whatever
-    their split, with neighbours built on that graph's cells; later sample keys are not used, since every cell
-    gets one output. ``rows`` are the graph's cells as row positions in ``adata``. Nothing is left in ``adata``.
+    One graph per value of ``cfg.dataset.sample_key[0]`` over all of its cells, whatever their split, with
+    neighbours built on that graph's cells; later sample keys are not used, since every cell gets one output.
+    ``rows`` are the graph's cells as row positions in ``adata``; cells with no value are in no graph. Nothing
+    is left in ``adata``.
     """
     key = cfg.dataset.sample_key[0]
-    library, edges = f"_{key}_graph", f"_{key}_connectivities"
-    adata.obs[library] = adata.obs[key].astype("category")
+    edges = f"_{key}_connectivities"
+    adata.obsp[edges] = _connectivities(adata, adata.obs[key], cfg)
     try:
-        adata.obsp[edges], _ = spatial_graph(adata, library_key=library, copy=True, **_neighbors_kwargs(cfg))
         x, extra = _fields(cfg)
-        dataset = GraphDataset(adata, by=library, x=x, extra=extra, edges=edges)
+        dataset = GraphDataset(adata, by=key, x=x, extra=extra, edges=edges)
         graphs = [dataset[i] for i in range(len(dataset))]
-        rows = graph_rows(adata.obs, [library])[1]  # the order GraphDataset numbers its graphs in
     finally:
-        del adata.obs[library]
-        adata.obsp.pop(edges, None)
+        del adata.obsp[edges]
+    rows = graph_rows(adata.obs, [key])[1]  # the order GraphDataset numbers its graphs in
     return list(zip(rows, graphs, strict=True))
-
-
-# Graph stores: prepared by the preprocessing pipeline, only opened here.
 
 
 def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
@@ -171,7 +175,7 @@ def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
 
 def load_graph_datasets(cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of a run: from ``cfg.dataset.graph_store`` if set, else in memory."""
-    if not cfg.dataset.graph_store:
+    if cfg.dataset.graph_store is None:
         return build_graph_datasets(load_training_adata(cfg), cfg)
     if cfg.dataset.segmentation_robustness is not None:
         raise ValueError("segmentation_robustness needs the in-memory path: unset dataset.graph_store.")

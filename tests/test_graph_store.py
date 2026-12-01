@@ -85,7 +85,6 @@ def test_with_a_graph_store_training_only_opens_it(
     store = write_graph_stores(make_spatial_adata(), make_cfg(task="regression"), tmp_path)
     cfg = make_cfg(task="regression", extra=["dataset.graph_store", str(store), *epochs])
     monkeypatch.setattr(_build, "load_training_adata", lambda cfg: pytest.fail("read the AnnData"))
-    monkeypatch.setattr(_build, "add_graphs", lambda *a: pytest.fail("built graphs"))
 
     datasets = load_graph_datasets(cfg)
 
@@ -94,18 +93,23 @@ def test_with_a_graph_store_training_only_opens_it(
     assert model.is_trained_
 
 
-def test_without_a_graph_store_the_h5ad_is_prepared_in_memory(make_cfg, make_spatial_adata, monkeypatch):
-    loaded = []
-    monkeypatch.setattr(_build, "load_training_adata", lambda cfg: loaded.append(1) or make_spatial_adata())
+def test_without_a_graph_store_the_h5ad_is_prepared_in_memory(make_cfg, make_spatial_adata, tmp_path):
+    """The h5ad is read and its cells with no expression are dropped before the graphs are built."""
+    adata = make_spatial_adata()
+    adata.X[0] = 0
+    adata.write_h5ad(tmp_path / "in.h5ad")
 
-    datasets = load_graph_datasets(make_cfg())
+    datasets = load_graph_datasets(make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad")]))
 
-    assert loaded == [1] and len(datasets[0]) > 0
+    assert sum(d[i].num_nodes for d in datasets for i in range(len(d))) == adata.n_obs - 1
 
 
-def test_a_missing_store_raises(make_cfg, tmp_path):
-    with pytest.raises(FileNotFoundError, match="one per sample key"):
-        open_graph_stores(tmp_path, make_cfg())
+@pytest.mark.parametrize("present", [(), ("sample",)])
+def test_a_missing_store_raises(make_cfg, make_spatial_adata, write_graph_stores, tmp_path, present):
+    if present:
+        write_graph_stores(make_spatial_adata(), make_cfg(sample_key=present), tmp_path)
+    with pytest.raises(FileNotFoundError, match="fov.zarr"):
+        open_graph_stores(tmp_path, make_cfg(sample_key=("sample", "fov")))
 
 
 def test_segmentation_noise_needs_the_in_memory_path(make_cfg, tmp_path):

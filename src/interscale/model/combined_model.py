@@ -91,19 +91,19 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
             y_pred_global = self.module.predict_global(global_embedding, src_padding_mask, self.prediction_level)
             ## Save model output
 
-            sample_mask = rows[np.asarray(pad_index_nodes[0])]  # the sequence's cells, as rows of adata
-            global_embeddings_df.iloc[sample_mask] = global_embedding[:-1].squeeze(1).detach().cpu().numpy()
-            cls_token_horizontal[sample_mask] = I[-1, :-1].squeeze().cpu().detach().numpy()
-            cls_token_vertical[sample_mask] = I[:-1, -1].squeeze().cpu().detach().numpy()
+            seq_rows = rows[np.asarray(pad_index_nodes[0])]  # the sequence's cells, as rows of adata
+            global_embeddings_df.iloc[seq_rows] = global_embedding[:-1].squeeze(1).detach().cpu().numpy()
+            cls_token_horizontal[seq_rows] = I[-1, :-1].squeeze().cpu().detach().numpy()
+            cls_token_vertical[seq_rows] = I[:-1, -1].squeeze().cpu().detach().numpy()
             attn_matrix = I[:-1, :-1].cpu().detach().numpy()
             # Pad attention matrix to match max_seq_len with NaN
             padded_attn = np.full(
                 (attn_matrix.shape[0], self._cfg.model.global_component.parameters.max_seq_len), np.nan
             )
             padded_attn[:, : attn_matrix.shape[1]] = attn_matrix
-            attention_matrix_df.iloc[sample_mask] = padded_attn
+            attention_matrix_df.iloc[seq_rows] = padded_attn
 
-            y_pred_global_df.iloc[sample_mask] = y_pred_global.detach().cpu().numpy()
+            y_pred_global_df.iloc[seq_rows] = y_pred_global.detach().cpu().numpy()
 
         adata = self.save_evaluation_results(
             adata,

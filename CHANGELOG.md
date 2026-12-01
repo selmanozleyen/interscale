@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning][].
 
 ### Changed
 
+- Training data comes one of two ways (`interscale.data.load_graph_datasets`). Without
+  `dataset.graph_store`, InterScale reads `dataset.h5ad_data` and builds the graphs in memory as before.
+  With `dataset.graph_store` set to a directory of zarr stores prepared by the preprocessing pipeline
+  (`docs/preprocessing-spec.md`), one `<sample key>.zarr` per key, training only opens them. Graphs are
+  geome `GraphDataset`s in both cases. Breaking: `dataset.graph_store_dir` and
+  `dataset.graph_store_shard_rows` are removed (old configs raise a `KeyError`), and so is
+  `python -m interscale.preprocess`; InterScale no longer writes stores.
+- `get_model_output` builds its graphs with geome's `GraphDataset` (`interscale.data.inference_graphs`)
+  and writes outputs back by row position. Breaking: it no longer renames the AnnData's `obs_names` to
+  `"1".."N"`. Cells with no sample-key value get NaN outputs.
+
 - `tl.masking.MASK_VALUE` is now **-1**, was 0. Masked positions must be distinguishable from
   real measurements: ~62% of legnini23's `log1p_norm` entries are already exactly 0 and 648 of
   its cells are all-zero, so a zero fill made the corruption invisible under gene masking.

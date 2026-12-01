@@ -13,7 +13,6 @@ from torch_geometric.data import Data
 
 from interscale.config import load_config
 from interscale.data import GraphDataModule, InMemoryGraphDataset, add_graphs
-from interscale.data._build import EDGES
 
 GENES = [f"g{i}" for i in range(6)]
 CLASSES = ["A", "B", "C"]
@@ -105,18 +104,19 @@ def make_spatial_adata():
 
 @pytest.fixture
 def write_graph_stores():
-    """``write_graph_stores(adata, cfg, path) -> path``: what the preprocessing pipeline writes.
+    """``write_graph_stores(adata, cfg, path) -> path``: stores in the preprocessing pipeline's layout, built in memory.
 
     One ``<sample key>.zarr`` per key: every cell, ordered so each ``[split_key, key]`` value is one run of rows,
-    with that key's graphs in ``obsp["spatial_connectivities"]``.
+    with that key's graphs (from :func:`~interscale.data.add_graphs`) in ``obsp["spatial_connectivities"]``.
     """
 
     def write(adata: ad.AnnData, cfg, path):
+        adata = adata.copy()
         add_graphs(adata, cfg)
         for key in cfg.dataset.sample_key:
             rows = np.concatenate(graph_rows(adata.obs, [cfg.dataset.split_key, key])[1])
             store = adata[rows].copy()
-            store.obsp = {EDGES: store.obsp[f"{key}_connectivities"]}
+            store.obsp = {"spatial_connectivities": store.obsp[f"{key}_connectivities"]}
             store.write_zarr(Path(path) / f"{key}.zarr")
         return path
 

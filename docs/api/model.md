@@ -30,7 +30,7 @@ This is the main model class that can be used to define, train, and evaluate the
 
 Models are built from, and trained on, :class:`torch_geometric.data.Dataset` subclasses that follow a small contract: one graph per sample/window with `x [N, G]`, `edge_index` and, for classification, a one-hot `y [N, C]`, plus `var_names`, `class_names` and `label_counts()` as metadata. Training uses geome's `GraphDataset`, from one of two sources:
 
-- **In memory**: InterScale prepares the AnnData itself. `load_training_adata` reads `dataset.h5ad_data` and drops cells with no expression; `build_graph_datasets` adds the neighbour graphs (`add_graphs`) and wraps it.
+- **In memory**: InterScale prepares the AnnData itself. `load_training_adata` reads `dataset.h5ad_data`, drops cells with no expression and applies segmentation noise if configured; `build_graph_datasets` adds the neighbour graphs (`add_graphs`) and wraps it.
 - **Graph stores**: zarr stores prepared outside InterScale by the preprocessing pipeline, one `<sample key>.zarr` per key, ordered so each graph is one contiguous run of rows. `open_graph_stores` only opens them; set `dataset.graph_store` to their directory and `main.py` trains from them.
 
 ```{eval-rst}
