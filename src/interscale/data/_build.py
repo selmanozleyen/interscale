@@ -1,10 +1,10 @@
 """The ``[train, val(, test)]`` datasets of a run: one graph per (sample key, split, sample).
 
-Each key of ``cfg.dataset.sample_key`` gives an :class:`anndata_ooc.Partition` of the cells by
-``[cfg.dataset.split_key, key]``, and its parts are the graphs (:class:`interscale.geome.GraphDataset`); several keys give several sets of graphs, concatenated per split.
-Neighbours are computed per part, on that graph's cells only. In memory the partition slices the AnnData; with
-``cfg.dataset.graph_store_dir`` it reads a store that :func:`anndata_ooc.write_ordered` wrote once from the file,
-without loading the matrices.
+Each key of ``cfg.dataset.sample_key`` gives one graph per value of ``[cfg.dataset.split_key, key]``
+(:class:`interscale.geome.GraphDataset`); several keys give several sets of graphs, concatenated per split.
+Neighbours are computed per graph, on that graph's cells only. In memory the graphs are sliced from the AnnData;
+with ``cfg.dataset.graph_store_dir`` they are read from a store that :func:`anndata_ooc.write_ordered` wrote once
+from the file, without loading the matrices, one slice per graph.
 """
 
 from __future__ import annotations
@@ -19,11 +19,11 @@ import numpy as np
 import scipy.sparse as sp
 from anndata import AnnData
 from anndata.acc import A
-from anndata_ooc import Partition, write_ordered
+from anndata_ooc import write_ordered
 from torch.utils.data import ConcatDataset
 from yacs.config import CfgNode as CN
 
-from interscale.geome import GraphDataset, neighbors
+from interscale.geome import GraphDataset, graph_rows, neighbors
 
 #: Bump when the way graphs are built changes, so old stores stop matching.
 STORE_VERSION = 4
@@ -43,18 +43,23 @@ def _label_key(cfg: CN) -> str | None:
     return cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
 
 
-def _datasets(partitions: dict[str, Partition], cfg: CN, edges: dict[str, str]) -> list:
+def _datasets(sources: dict, cfg: CN, edges: dict[str, str]) -> list:
+    """``[train, val(, test)]``: per split, the graphs of every sample key (``sources[key]``: AnnData or store)."""
     x = A.X if cfg.dataset.layer_key is None else A.layers[cfg.dataset.layer_key]
     embeddings = _embeddings_key(cfg)
     extra = {} if embeddings is None else {"embeddings": A.obsm[embeddings]}
     split_key = cfg.dataset.split_key
-    has_test = any((p.parts[split_key] == "test").any() for p in partitions.values())
     out = []
-    for split in ["train", "val", "test"] if has_test else ["train", "val"]:
+    for split in ["train", "val", "test"]:
         per_key = [
-            GraphDataset(p, x=x, y=_label_key(cfg), extra=extra, split=split, split_key=split_key, edges=edges[key])
-            for key, p in partitions.items()
-        ]
+            GraphDataset(
+                source, by=[split_key, key], x=x, y=_label_key(cfg), extra=extra,
+                split=split, split_key=split_key, edges=edges[key],
+            )
+            for key, source in sources.items()
+        ]  # fmt: skip
+        if split == "test" and not any(len(d) for d in per_key):
+            break
         out.append(per_key[0] if len(per_key) == 1 else ConcatGraphDataset(per_key))
     return out
 
@@ -72,12 +77,11 @@ class ConcatGraphDataset(ConcatDataset):
         return sum(d.label_counts(level) for d in self.datasets)
 
 
-def _part_neighbors(adata: AnnData, partition: Partition, kwargs: dict) -> sp.csr_matrix:
-    """Every part's neighbour graph, computed on that part's cells, as one ``n_obs x n_obs`` matrix."""
+def _graph_neighbors(adata: AnnData, by: list[str], kwargs: dict) -> sp.csr_matrix:
+    """Every graph's neighbours, computed on that graph's cells, as one ``n_obs x n_obs`` matrix."""
     connectivities = neighbors(**kwargs)
     rows, cols, values = [], [], []
-    for i in range(len(partition)):
-        r = partition.rows(i)
+    for r in graph_rows(adata.obs, by)[1]:
         block = sp.coo_matrix(connectivities(adata[r]))
         rows.append(r[block.row])
         cols.append(r[block.col])
@@ -91,12 +95,11 @@ def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
 
     Adds one ``obsp[f"{key}_connectivities"]`` per sample key, in place.
     """
-    partitions, edges = {}, {}
+    edges = {}
     for key in cfg.dataset.sample_key:
-        partitions[key] = Partition(adata, by=[cfg.dataset.split_key, key])
         edges[key] = f"{key}_connectivities"
-        adata.obsp[edges[key]] = _part_neighbors(adata, partitions[key], _neighbors_kwargs(cfg))
-    return _datasets(partitions, cfg, edges)
+        adata.obsp[edges[key]] = _graph_neighbors(adata, [cfg.dataset.split_key, key], _neighbors_kwargs(cfg))
+    return _datasets(dict.fromkeys(cfg.dataset.sample_key, adata), cfg, edges)
 
 
 def load_training_adata(cfg: CN) -> AnnData:
@@ -195,9 +198,8 @@ def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str |
 def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of stores written by :func:`write_graph_stores`."""
     path = Path(path)
-    by = {key: [cfg.dataset.split_key, key] for key in cfg.dataset.sample_key}
-    partitions = {key: Partition(path / f"{key}.zarr", by=by[key]) for key in cfg.dataset.sample_key}
-    return _datasets(partitions, cfg, dict.fromkeys(partitions, EDGES))
+    sources = {key: path / f"{key}.zarr" for key in cfg.dataset.sample_key}
+    return _datasets(sources, cfg, dict.fromkeys(sources, EDGES))
 
 
 def load_graph_datasets(cfg: CN) -> list:

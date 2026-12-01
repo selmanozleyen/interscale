@@ -9,8 +9,8 @@ A model needs exactly three things from its data, and all of them are on the dat
 Everything else is an ordinary :class:`torch_geometric.data.Dataset`: ``len()`` graphs, and
 ``get(i)`` returning one :class:`~torch_geometric.data.Data` per sample/window with ``x [N, G]``,
 ``edge_index [2, E]`` and, for classification, a one-hot ``y [N, C]``. Any dataset that satisfies
-this -- :class:`InMemoryGraphDataset`, or :class:`interscale.geome.GraphDataset` over an
-:class:`anndata_ooc.Partition` -- can train any InterScale model, which never sees where the graphs came from.
+this -- :class:`InMemoryGraphDataset`, or :class:`interscale.geome.GraphDataset` over an AnnData or
+a zarr store -- can train any InterScale model, which never sees where the graphs came from.
 
 Masking is not part of the contract: :class:`~interscale.data.Mask` draws it per item, as the datamodule's
 ``item_transform``.
