@@ -27,7 +27,7 @@ classifiers = [
 ]
 dynamic = [ "version" ]
 dependencies = [
-  "anndata>=0.13",                          # anndata.acc accessors (interscale.geome)
+  "anndata>=0.13",           # anndata.acc accessors (geome.GraphDataset)
   "anndata-ooc",
   "fast-array-utils[accel]",
   "geome",
@@ -113,35 +113,18 @@ envs.hatch-test.overrides.matrix.deps.extra-dependencies = [
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 
 [tool.uv]
+# anndata-ooc (the out-of-core toolbox split out of InterScale) is not on PyPI yet; it is expected as a
+# sibling checkout. Replace with a git source, then a version bound, once it is published.
+sources.anndata-ooc = { path = "../anndata-ooc", editable = true }
+# geome's GraphDataset and GraphDataModule (moved from InterScale) are on its feat/graph-dataset branch, not on
+# PyPI yet: a sibling checkout of that branch, like anndata-ooc. Back to a version bound once released.
+sources.geome = { path = "../geome", editable = true }
 # squidpy <= 1.8.3 reaches into the private scanpy.plotting._tools, which the scanpy 1.13
 # plotting rewrite moved under scanpy.plotting.legacy, so `import squidpy` -- and through it
 # `import interscale` -- fails on scanpy >= 1.13.0a2. squidpy's main branch already imports
 # from either location, so take it from git and keep scanpy uncapped here. uv.lock pins the
 # exact commit. Drop this once squidpy > 1.8.3 is on PyPI and bump the floor instead.
 sources.squidpy = { git = "https://github.com/scverse/squidpy", branch = "main" }
-# anndata-ooc (the out-of-core toolbox split out of InterScale) is not on PyPI yet; it is expected as a
-# sibling checkout. Replace with a git source, then a version bound, once it is published.
-sources.anndata-ooc = { path = "../anndata-ooc", editable = true }
-
-# geome declares torch-cluster/torch-scatter/torch-sparse, but neither geome nor InterScale
-# imports them, and torch-geometric >= 2.3 covers everything they provide. PyPI carries only
-# their 2023 source distributions, which have to be compiled against the installed torch --
-# the "old and broken versions" of #59, and the reason CI had to pin a torch-specific PyG
-# wheel index. Drop them from the resolution by restating geome's metadata without them.
-# Revisit when geome changes its dependencies (https://github.com/theislab/geome).
-[[tool.uv.dependency-metadata]]
-name = "geome"
-requires-dist = [
-  "anndata>=0.13",                          # anndata.acc accessors (interscale.geome)
-  "numpy",
-  "pandas",
-  "pytorch-lightning",
-  "scipy",
-  "session-info",
-  "squidpy",
-  "torch",
-  "torch-geometric",
-]
 
 [tool.ruff]
 line-length = 120

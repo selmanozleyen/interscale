@@ -1,7 +1,7 @@
 """The ``[train, val(, test)]`` datasets of a run: one graph per (sample key, split, sample).
 
 Each key of ``cfg.dataset.sample_key`` gives one graph per value of ``[cfg.dataset.split_key, key]``
-(:class:`interscale.geome.GraphDataset`); several keys give several sets of graphs, concatenated per split.
+(:class:`geome.GraphDataset`); several keys give several sets of graphs, concatenated per split.
 Neighbours are computed per graph, on that graph's cells only. In memory the graphs are sliced from the AnnData;
 with ``cfg.dataset.graph_store_dir`` they are read from a store that :func:`anndata_ooc.write_ordered` wrote once
 from the file, without loading the matrices, one slice per graph.
@@ -20,10 +20,11 @@ import scipy.sparse as sp
 from anndata import AnnData
 from anndata.acc import A
 from anndata_ooc import write_ordered
+from geome import GraphDataset, graph_rows
 from torch.utils.data import ConcatDataset
 from yacs.config import CfgNode as CN
 
-from interscale.geome import GraphDataset, graph_rows, neighbors
+from ._neighbors import neighbors
 
 #: Bump when the way graphs are built changes, so old stores stop matching.
 STORE_VERSION = 4

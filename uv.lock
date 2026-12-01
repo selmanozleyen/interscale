@@ -2,12 +2,6 @@ version = 1
 revision = 3
 requires-python = ">=3.12"
 
-[manifest]
-
-[[manifest.dependency-metadata]]
-name = "geome"
-requires-dist = ["anndata>=0.13", "numpy", "pandas", "pytorch-lightning", "scipy", "session-info", "squidpy", "torch", "torch-geometric"]
-
 [[package]]
 name = "absl-py"
 version = "2.4.0"
@@ -1212,22 +1206,57 @@ s3 = [
 
 [[package]]
 name = "geome"
-version = "0.0.3"
-source = { registry = "https://pypi.org/simple" }
+source = { editable = "../geome" }
 dependencies = [
     { name = "anndata" },
+    { name = "lightning" },
     { name = "numpy" },
     { name = "pandas" },
-    { name = "pytorch-lightning" },
     { name = "scipy" },
-    { name = "session-info" },
     { name = "squidpy" },
     { name = "torch" },
     { name = "torch-geometric" },
+    { name = "zarr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e5/a2/c762c17eb414719c283de3a111b24134648b84805c2b9551c55200a6535a/geome-0.0.3.tar.gz", hash = "sha256:7433a76b341fb6d8349deded0a2255fc094d35e11ae73d46513d391c8972aeb9", size = 10570517, upload-time = "2026-03-30T11:45:45.797Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/db/34/b8f37c7b10c7d562d54c02c14e7a65a86feab7995cde62a46016ccafd748/geome-0.0.3-py3-none-any.whl", hash = "sha256:b1a3112568e660aca39cc3ac1be9de2d6021fcbfff6a5768d51106bbb3cd9185", size = 19388, upload-time = "2026-03-30T11:45:44.537Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "anndata", specifier = ">=0.13" },
+    { name = "lightning" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "scipy" },
+    { name = "squidpy" },
+    { name = "torch" },
+    { name = "torch-geometric" },
+    { name = "zarr", specifier = ">=3" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "prek" },
+    { name = "twine", specifier = ">=4.0.2" },
+]
+doc = [
+    { name = "ipykernel" },
+    { name = "ipython" },
+    { name = "lightning" },
+    { name = "myst-nb", specifier = ">=1.1" },
+    { name = "pandas" },
+    { name = "scverse-misc", extras = ["sphinx"], specifier = ">=0.1.2" },
+    { name = "sphinx", specifier = ">=8.1" },
+    { name = "sphinx-autodoc-typehints" },
+    { name = "sphinx-book-theme", specifier = ">=1" },
+    { name = "sphinx-copybutton" },
+    { name = "sphinx-design" },
+    { name = "sphinxcontrib-bibtex", specifier = ">=1" },
+    { name = "sphinxcontrib-katex" },
+    { name = "sphinxext-opengraph" },
+]
+test = [
+    { name = "coverage", specifier = ">=7.10" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
 ]
 
 [[package]]
@@ -1614,7 +1643,7 @@ requires-dist = [
     { name = "anndata", specifier = ">=0.13" },
     { name = "anndata-ooc", editable = "../anndata-ooc" },
     { name = "fast-array-utils", extras = ["accel"] },
-    { name = "geome" },
+    { name = "geome", editable = "../geome" },
     { name = "lightning", specifier = ">=2" },
     { name = "numpy" },
     { name = "pandas" },
@@ -4531,18 +4560,6 @@ wheels = [
 ]
 
 [[package]]
-name = "session-info"
-version = "1.0.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "stdlib-list" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/f5/dc/4a0c85aee2034be368d3ca293a563128122dde6db6e1bc9ca9ef3472c731/session_info-1.0.1.tar.gz", hash = "sha256:d71950d5a8ce7f7f7d5e86aa208c148c4e50b5440b77d5544d422b48e4f3ed41", size = 24663, upload-time = "2025-04-11T16:08:43.504Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c5/c4/f6b7c0ec5241a2bde90c7ba1eca6ba44f8488bcedafe9072c79593015ec0/session_info-1.0.1-py3-none-any.whl", hash = "sha256:451d191e51816070b9f21a6ff3f6eb5d6015ae2738e8db63ac4e6398260a5838", size = 9119, upload-time = "2025-04-11T16:08:42.612Z" },
-]
-
-[[package]]
 name = "session-info2"
 version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -5051,15 +5068,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/34/0e/2408735aca9e764643196212f9069912100151414dd617d39ffc72d77eee/statsmodels-0.14.6-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3414e40c073d725007a6603a18247ab7af3467e1af4a5e5a24e4c27bc26673b4", size = 10337587, upload-time = "2025-12-05T23:13:37.597Z" },
     { url = "https://files.pythonhosted.org/packages/0f/36/4d44f7035ab3c0b2b6a4c4ebb98dedf36246ccbc1b3e2f51ebcd7ac83abb/statsmodels-0.14.6-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:a518d3f9889ef920116f9fa56d0338069e110f823926356946dae83bc9e33e19", size = 10363350, upload-time = "2025-12-05T23:13:53.08Z" },
     { url = "https://files.pythonhosted.org/packages/26/33/f1652d0c59fa51de18492ee2345b65372550501ad061daa38f950be390b6/statsmodels-0.14.6-cp314-cp314-win_amd64.whl", hash = "sha256:151b73e29f01fe619dbce7f66d61a356e9d1fe5e906529b78807df9189c37721", size = 9588010, upload-time = "2025-12-05T23:14:07.28Z" },
-]
-
-[[package]]
-name = "stdlib-list"
-version = "0.12.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/8c/25/f1540879c8815387980e56f973e54605bd924612399ace31487f7444171c/stdlib_list-0.12.0.tar.gz", hash = "sha256:517824f27ee89e591d8ae7c1dd9ff34f672eae50ee886ea31bb8816d77535675", size = 60923, upload-time = "2025-10-24T19:21:22.849Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/3d/2970b27a11ae17fb2d353e7a179763a2fe6f37d6d2a9f4d40104a2f132e9/stdlib_list-0.12.0-py3-none-any.whl", hash = "sha256:df2d11e97f53812a1756fb5510393a11e3b389ebd9239dc831c7f349957f62f2", size = 87615, upload-time = "2025-10-24T19:21:20.619Z" },
 ]
 
 [[package]]

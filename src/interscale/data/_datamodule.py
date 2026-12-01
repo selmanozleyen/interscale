@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 import torch
+from geome import GraphDataModule as _GeomeDataModule
+from geome import item_generator
 from yacs.config import CfgNode as CN
 
-from interscale.geome import GraphDataModule as _GeomeDataModule
-from interscale.geome import item_generator
 from interscale.tl.masking import MASK_STRATEGIES, sample_gene_mask, sample_node_mask
 
 

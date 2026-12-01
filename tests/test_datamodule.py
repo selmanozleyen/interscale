@@ -61,30 +61,10 @@ def test_workers_draw_the_same_masks(make_datamodule):
 
 
 def test_prefetch_yields_the_plain_loaders_batches(make_datamodule):
-    from interscale.geome._prefetch import Prefetch
+    from geome._prefetch import Prefetch
 
     dm = make_datamodule(mask_percentage=0.5)  # num_workers=0 -> prefetched
     loader = dm.val_dataloader()
     assert isinstance(loader, Prefetch) and len(loader) == len(loader.iterable)
     for a, b in zip(loader, loader.iterable, strict=True):
         assert torch.equal(a.x, b.x) and torch.equal(a.mask, b.mask)
-
-
-def test_prefetch_releases_its_thread_on_early_exit_and_forwards_errors():
-    import threading
-
-    import pytest
-
-    from interscale.geome._prefetch import Prefetch
-
-    before = threading.active_count()
-    for _ in Prefetch(range(1000), depth=2):
-        break
-    assert threading.active_count() == before
-
-    def broken():
-        yield 1
-        raise ValueError("boom")
-
-    with pytest.raises(ValueError, match="boom"):
-        list(Prefetch(broken()))
