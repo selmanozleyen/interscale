@@ -47,9 +47,9 @@ def _source(kind, adata, tmp_path):
 @pytest.mark.parametrize(
     ("task", "sample_key", "sparse", "extra"),
     [
-        ("classification", "sample", False, []),
-        ("classification", "fov", True, ["dataset.layer_key", "log1p"]),
-        ("regression", "sample", False, PRECOMPUTED),
+        ("classification", ("sample",), False, []),
+        ("classification", ("fov",), True, ["dataset.layer_key", "log1p"]),
+        ("regression", ("sample",), False, PRECOMPUTED),
     ],
 )
 @pytest.mark.parametrize("kind", ["in memory", "memory", "h5ad", "zarr"])
@@ -66,11 +66,9 @@ def test_graphs_match_ann2data(make_cfg, make_spatial_adata, tmp_path, task, sam
     _assert_same_graphs(datasets, reference)
 
 
-def test_one_sample_key_only(make_cfg):
-    with pytest.warns(FutureWarning, match="sample_key as a list is deprecated"):
-        assert make_cfg(sample_key=["fov"]).dataset.sample_key == "fov"
-    with pytest.raises(ValueError, match="one obs column"):
-        make_cfg(sample_key=["sample", "fov"])
+def test_one_sample_key_only(make_cfg, make_spatial_adata):
+    with pytest.raises(ValueError, match="exactly one obs column"):
+        build_graph_datasets(make_spatial_adata(), make_cfg(sample_key=("sample", "fov")))
 
 
 def test_a_split_missing_a_class_keeps_the_full_one_hot_width(make_cfg, make_spatial_adata):

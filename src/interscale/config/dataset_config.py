@@ -6,8 +6,7 @@ def get_dataset_cfg(cfg):
     prediction_task: str = [graph, node_classification, node_regression]
     prediction_obs: str = value to be predicted during training, must be in adata.obs
     subset_dict: {adata}
-    sample_key: the adata.obs column whose values are the samples (e.g. sliding window, FOV, sample); a graph is
-        the cells of one [split_key, sample_key] value
+    sample_key: list of keys in adata.obs to split the data into PyG Data objects (e.i. sliding_window, FOV, sample etc)
     num_features: number of gene expressions (added in prepare_geome_function)
     num_features: number of classes in prediction_obs (added in prepare_geome_function)
     mask_strategy: granularity of the reconstruction corruption, "node" or "gene"
@@ -23,7 +22,7 @@ def get_dataset_cfg(cfg):
     cfg.dataset.prediction_obs = None
     cfg.dataset.prediction_level = "node"
     cfg.dataset.layer_key = None  # default: .X
-    cfg.dataset.sample_key = None  # one obs column; None so yacs takes a str (or a deprecated list) from YAML
+    cfg.dataset.sample_key = []
     cfg.dataset.split_key = "split"
     # Directory for out-of-core graph stores (interscale.data.load_graph_datasets); None = in memory.
     cfg.dataset.graph_store_dir = None

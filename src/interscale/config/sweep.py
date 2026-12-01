@@ -23,8 +23,6 @@ separately would produce every invalid crossing of them.
 
 from yacs.config import CfgNode as CN
 
-from . import _validate_sample_key
-
 # Spelled "hyperparmeter" because that is what main_sweep.py has always matched on and what
 # existing sweep invocations pass; renaming it would silently break saved commands.
 SWEEP_GOALS = ("robustness", "segmentation", "hyperparmeter", "loss")
@@ -141,8 +139,8 @@ def load_arms(yaml_config, sweep_config=None):
 
     So only the arm *name* is declared to wandb, as the reserved ``arm`` parameter, and the values
     it stands for are looked up here. That the coupled values never round-trip through wandb is a
-    second benefit: yacs type-checks assignments, so a list-valued key that wandb chose to return as a
-    tuple or a scalar would fail mid-sweep.
+    second benefit: ``dataset.sample_key`` is a list, and yacs type-checks assignments, so a value
+    wandb chose to return as a tuple or a scalar would fail mid-sweep.
 
     Parameters
     ----------
@@ -345,7 +343,6 @@ def apply_sweep_config(cfg, sweep_goal, sweep_config, model_type=None, sweep_par
         _set_dotted(cfg, key, value)
         applied.append(key)
 
-    _validate_sample_key(cfg)  # a sweep arm may set it after load_config checked it
     if was_frozen:
         cfg.freeze()
 

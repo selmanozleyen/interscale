@@ -44,7 +44,7 @@ def check_and_update_cfg(
     if layer_key != cfg.dataset.layer_key:
         print(f"Update layer key (from '{cfg.dataset.layer_key}' to '{layer_key}')")
         cfg.dataset.layer_key = layer_key
-    if sample_key != cfg.dataset.sample_key:
+    if sample_key != cfg.dataset.sample_key[0]:
         print(f"Update sample key (from '{cfg.dataset.sample_key}' to '{sample_key}')")
         cfg.dataset.sample_key = sample_key
     cfg.freeze()

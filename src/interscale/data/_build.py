@@ -1,4 +1,4 @@
-"""The ``[train, val(, test)]`` datasets of a run: one graph per ``[cfg.dataset.split_key, cfg.dataset.sample_key]`` value.
+"""The ``[train, val(, test)]`` datasets of a run: one graph per ``[cfg.dataset.split_key, <sample key>]`` value.
 
 Neighbours are computed per graph, on that graph's cells only. In memory the graphs are sliced from the AnnData;
 with ``cfg.dataset.graph_store_dir`` they are read from a store that :func:`anndata_ooc.write_ordered` wrote once
@@ -29,6 +29,14 @@ EDGES = "spatial_connectivities"
 STORE = "graphs.zarr"
 
 
+def _sample_key(cfg: CN) -> str:
+    """The one entry of ``cfg.dataset.sample_key``: graphs at several sample keys are not supported."""
+    keys = list(cfg.dataset.sample_key)
+    if len(keys) != 1:
+        raise ValueError(f"dataset.sample_key takes exactly one obs column, got {keys}.")
+    return keys[0]
+
+
 def _neighbors_kwargs(cfg: CN) -> dict:
     return {k: v for k, v in dict(cfg.dataset.spatial_neigbors_kwargs).items() if k != "library_key"}
 
@@ -51,7 +59,7 @@ def _datasets(source: AnnData | str | os.PathLike, cfg: CN, edges: str) -> list:
     out = []
     for split in ["train", "val", "test"]:
         dataset = GraphDataset(
-            source, by=[split_key, cfg.dataset.sample_key], x=x, y=_label_key(cfg), extra=extra,
+            source, by=[split_key, _sample_key(cfg)], x=x, y=_label_key(cfg), extra=extra,
             split=split, split_key=split_key, edges=edges,
         )  # fmt: skip
         if split == "test" and not len(dataset):
@@ -75,7 +83,7 @@ def _graph_neighbors(adata: AnnData, by: list[str], kwargs: dict) -> sp.csr_matr
 
 def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of an in-memory AnnData. Adds ``obsp[EDGES]``, in place."""
-    by = [cfg.dataset.split_key, cfg.dataset.sample_key]
+    by = [cfg.dataset.split_key, _sample_key(cfg)]
     adata.obsp[EDGES] = _graph_neighbors(adata, by, _neighbors_kwargs(cfg))
     return _datasets(adata, cfg, EDGES)
 
@@ -119,7 +127,7 @@ def graph_store_fingerprint(cfg: CN) -> dict:
         "source_size": None if stat is None else stat.st_size,
         "source_mtime_ns": None if stat is None else stat.st_mtime_ns,
         "layer_key": cfg.dataset.layer_key,
-        "sample_key": cfg.dataset.sample_key,
+        "sample_key": list(cfg.dataset.sample_key),
         "split_key": cfg.dataset.split_key,
         "prediction_task": cfg.dataset.prediction_task,
         "prediction_obs": _label_key(cfg),
@@ -161,7 +169,7 @@ def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str |
         write_ordered(
             source,
             path / STORE,
-            by=[cfg.dataset.split_key, cfg.dataset.sample_key],
+            by=[cfg.dataset.split_key, _sample_key(cfg)],
             matrices=[x],
             obs=[] if _label_key(cfg) is None else [_label_key(cfg)],
             obsm=obsm,
