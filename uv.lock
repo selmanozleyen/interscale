@@ -209,7 +209,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "scipy" },
-    { name = "zarr", specifier = ">=3.4,<3.5" },
+    { name = "zarr", specifier = ">=3.4" },
 ]
 provides-extras = ["lazy"]
 
@@ -1229,7 +1229,7 @@ requires-dist = [
     { name = "squidpy" },
     { name = "torch" },
     { name = "torch-geometric" },
-    { name = "zarr", specifier = ">=3" },
+    { name = "zarr", specifier = ">=3.4,<3.5" },
 ]
 
 [package.metadata.requires-dev]
