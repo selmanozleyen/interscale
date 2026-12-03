@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning][].
 
 ### Added
 
+- `BaseModel.export` and `BaseModel.from_export`: save a trained model in modelbinder's Hub layout
+  (`config.json`, `module/model.safetensors`) and rebuild it from a folder or a Hub repo id without
+  its training data.
 - Anchor-point / distance-zone analysis of a latent dimension (`interscale.tl.anchors`,
   plotted by `interscale.pl.anchor_plots`): `find_anchor_cells` localises the foci a dimension
   is reading (per-sample tail quantile, then a spatial-coherence filter),

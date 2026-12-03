@@ -32,6 +32,7 @@ dependencies = [
   "fast-array-utils[accel]",
   "geome",
   "lightning>=2",
+  "modelbinder>=0.2",                       # Hub layout for exported models
   # No floor on numpy/scipy: requires-python >= 3.12 already rules out everything older than
   # their first cp312 wheels, and the remaining floors below are API gates, not install gates.
   "numpy",

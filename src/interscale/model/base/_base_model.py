@@ -1,13 +1,16 @@
 import importlib
-import json
 import logging
 import os
 from abc import ABC, abstractmethod
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import torch
+import yaml
 from anndata import AnnData
+from modelbinder.pretrained import load_pretrained, save_pretrained
+from modelbinder.registry import Component, component
 from yacs.config import CfgNode as CN
 
 from interscale.data import GraphDataset
@@ -243,53 +246,38 @@ class BaseModel(ABC):
             **save_kwargs,
         )
 
-    def export(self, dir_path: str | os.PathLike) -> None:
-        """Write a folder that :meth:`from_export` rebuilds this model from, without its training data.
+    def export(self, dir_path: str | os.PathLike, overwrite: bool = False) -> None:
+        """Write the model in modelbinder's Hub layout, so :meth:`from_export` rebuilds it without data.
 
-        The folder holds ``config.yaml`` (the full run config, including the graph settings
-        :meth:`get_model_output` rebuilds graphs with), ``model.pt`` (the module state dict) and
-        ``metadata.json`` (model class, ordered genes and classes, training label counts).
-
-        Parameters
-        ----------
-        dir_path
-            A directory that does not exist yet.
+        ``config.json`` holds the model class, the full run config (including the graph settings
+        :meth:`get_model_output` rebuilds graphs with), the ordered genes and classes and the
+        training label counts; ``module/model.safetensors`` holds the weights. Upload the folder
+        with ``hf upload <repo_id> <dir_path>``.
         """
-        path = os.fspath(dir_path)
-        os.makedirs(path)
-        with open(os.path.join(path, "config.yaml"), "w") as f:
-            f.write(self._cfg.dump())
-        torch.save(self.module.state_dict(), os.path.join(path, SAVE_KEYS.MODEL_FNAME))
-        metadata = {
-            "model": f"{type(self).__module__}.{type(self).__qualname__}",
-            "var_names": self.var_names,
-            "class_names": self.class_names,
-            "train_label_counts": self.train_label_counts,
-        }
-        with open(os.path.join(path, "metadata.json"), "w") as f:
-            json.dump(metadata, f, indent=2)
+        spec = InterscaleModelConfig(
+            model=f"{type(self).__module__}.{type(self).__qualname__}",
+            cfg=yaml.safe_load(self._cfg.dump()),
+            var_names=self.var_names,
+            class_names=self.class_names,
+            train_label_counts=self.train_label_counts,
+        )
+        save_pretrained(dir_path, spec, {"module": self.module.state_dict()}, overwrite=overwrite)
 
     @classmethod
-    def from_export(cls, dir_path: str | os.PathLike) -> "BaseModel":
-        """Rebuild a trained model from a folder written by :meth:`export`.
+    def from_export(cls, path_or_repo_id: str | os.PathLike, *, revision: str | None = None) -> "BaseModel":
+        """Rebuild a trained model, in eval mode, from a folder written by :meth:`export` or a Hub repo id.
 
-        Called on :class:`BaseModel`, returns the class named in ``metadata.json``; called on a
-        subclass, raises unless the export is that class.
+        Called on :class:`BaseModel`, returns the class the export names; called on a subclass,
+        raises unless the export is that class.
         """
-        path = os.fspath(dir_path)
-        with open(os.path.join(path, "metadata.json")) as f:
-            metadata = json.load(f)
-        with open(os.path.join(path, "config.yaml")) as f:
-            cfg = CN.load_cfg(f)
-        cfg.freeze()
-        module_name, _, class_name = metadata["model"].rpartition(".")
-        model_cls = getattr(importlib.import_module(module_name), class_name)
-        if not issubclass(model_cls, cls):
-            raise TypeError(f"{path} holds a {metadata['model']}, not a {cls.__name__}")
-        dataset = _ExportedDataset(metadata["var_names"], metadata["class_names"], metadata["train_label_counts"])
-        model = model_cls(dataset, cfg)
-        state = torch.load(os.path.join(path, SAVE_KEYS.MODEL_FNAME), map_location="cpu", weights_only=True)
-        model.module.load_state_dict(state)
+        spec, states = load_pretrained(path_or_repo_id, revision=revision)
+        if not isinstance(spec, InterscaleModelConfig):
+            raise TypeError(f"{path_or_repo_id} holds a {type(spec).__name__}, not an InterScale model")
+        model = spec.build()
+        if not isinstance(model, cls):
+            raise TypeError(f"{path_or_repo_id} holds a {spec.model}, not a {cls.__name__}")
+        model.module.load_state_dict(states["module"])
+        model.module.eval()
         model.is_trained_ = True
         return model
 
@@ -462,3 +450,25 @@ class _ExportedDataset(InMemoryGraphDataset):
 
     def label_counts(self, level):
         return np.asarray(self._train_label_counts, dtype=np.float64)
+
+
+@component("interscale.model")
+class InterscaleModelConfig(Component):
+    """What an exported InterScale model is: its class, run config, genes and classes."""
+
+    model: str
+    """Import path of the model class, e.g. ``interscale.model.local_model.LocalModel``."""
+    cfg: dict[str, Any]
+    """The full yacs run config."""
+    var_names: list[str]
+    class_names: list[str] | None = None
+    train_label_counts: list[float] | None = None
+    """Per-class training counts, for models trained with ``WeightedCE``."""
+
+    def build(self) -> BaseModel:
+        """The model with fresh weights."""
+        module_name, _, class_name = self.model.rpartition(".")
+        model_cls = getattr(importlib.import_module(module_name), class_name)
+        cfg = CN(self.cfg)
+        cfg.freeze()
+        return model_cls(_ExportedDataset(self.var_names, self.class_names, self.train_label_counts), cfg)

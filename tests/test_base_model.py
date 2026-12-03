@@ -177,11 +177,36 @@ def test_export_reloads_without_data_and_reproduces_outputs(
     assert (loaded.var_names, loaded.class_names) == (model.var_names, model.class_names)
     if loss == "WeightedCE":
         assert torch.equal(loaded.class_weights, model.class_weights)
-    model.module.eval(), loaded.module.eval()  # get_model_output leaves dropout to the caller
+    model.module.eval()  # get_model_output leaves dropout to the caller; from_export does not
     adata = make_spatial_adata(seed=1)
     expected = model.get_model_output(adata.copy(), prefix="p")
     actual = loaded.get_model_output(adata.copy(), prefix="p")
     for key in expected.obsm:
         np.testing.assert_array_equal(actual.obsm[key], expected.obsm[key])
+    assert sorted(p.name for p in (tmp_path / "export").rglob("*") if p.is_file()) == [
+        "README.md",
+        "config.json",
+        "model.safetensors",
+    ]
     with pytest.raises(FileExistsError):
         model.export(tmp_path / "export")
+
+
+@pytest.mark.parametrize(
+    "model_name", ["local_model.LocalModel", "global_model.GlobalModel", "combined_model.CombinedModel"]
+)
+def test_every_model_type_exports(make_cfg, classification_dataset, tmp_path, model_name):
+    """modelbinder refuses weights that share memory, and a config it cannot write as JSON."""
+    import importlib
+
+    from interscale.model.base._base_model import BaseModel
+
+    module_name, class_name = model_name.split(".")
+    cls = getattr(importlib.import_module(f"interscale.model.{module_name}"), class_name)
+    model = cls(classification_dataset, make_cfg())
+    model.export(tmp_path / "export")
+
+    loaded = BaseModel.from_export(tmp_path / "export")
+    assert type(loaded) is cls
+    for key, value in model.module.state_dict().items():
+        assert torch.equal(value, loaded.module.state_dict()[key])
