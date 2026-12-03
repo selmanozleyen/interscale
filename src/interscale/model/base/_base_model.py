@@ -117,11 +117,13 @@ class BaseModel(ABC):
         """Common start of ``get_model_output``: check ``adata`` and rebuild its graphs.
 
         Raises unless the model is trained and ``adata`` has the model's genes in the same order.
+        Puts the module in eval mode.
         A view is made actual in place, since outputs are written into it, and ``obs_names`` are
         renumbered ``"1".."N"`` -- the ids the graphs carry in ``obs_names``.
         """
         if not self.is_trained_:
             raise RuntimeError("Please train the model first.")
+        self.module.eval()  # dropout off; Lightning switches back to train mode when fitting resumes
         if list(map(str, adata.var_names)) != self.var_names:
             raise ValueError("AnnData var_names differ from the ones the model was built with (names or order).")
         if adata.is_view:

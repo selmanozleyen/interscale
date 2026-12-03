@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning][].
   for `legnini23` and `melton25`, with `config_files/sweeps/mask_granularity_legnini.yaml`
   running the granularity/rate ablation.
 
+### Fixed
+
+- `get_model_output` puts the module in eval mode, so dropout no longer makes repeated calls
+  on the same model give different embeddings and predictions.
+
 ### Changed
 
 - `tl.masking.MASK_VALUE` is now **-1**, was 0. Masked positions must be distinguishable from
