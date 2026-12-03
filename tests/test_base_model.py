@@ -160,3 +160,28 @@ def test_get_model_output_rejects_an_adata_with_other_genes(make_cfg, classifica
 
     with pytest.raises(ValueError, match="var_names"):
         model.get_model_output(adata)
+
+
+@pytest.mark.parametrize("loss", ["CrossEntropy", "WeightedCE"])
+def test_export_reloads_without_data_and_reproduces_outputs(
+    make_cfg, classification_dataset, make_spatial_adata, tmp_path, loss
+):
+    from interscale.model.base._base_model import BaseModel
+
+    model = LocalModel(classification_dataset, make_cfg(loss=loss))
+    model.is_trained_ = True
+    model.export(tmp_path / "export")
+
+    loaded = BaseModel.from_export(tmp_path / "export")
+    assert type(loaded) is LocalModel
+    assert (loaded.var_names, loaded.class_names) == (model.var_names, model.class_names)
+    if loss == "WeightedCE":
+        assert torch.equal(loaded.class_weights, model.class_weights)
+    model.module.eval(), loaded.module.eval()  # get_model_output leaves dropout to the caller
+    adata = make_spatial_adata(seed=1)
+    expected = model.get_model_output(adata.copy(), prefix="p")
+    actual = loaded.get_model_output(adata.copy(), prefix="p")
+    for key in expected.obsm:
+        np.testing.assert_array_equal(actual.obsm[key], expected.obsm[key])
+    with pytest.raises(FileExistsError):
+        model.export(tmp_path / "export")

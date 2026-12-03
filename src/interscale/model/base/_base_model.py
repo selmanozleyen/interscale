@@ -1,3 +1,5 @@
+import importlib
+import json
 import logging
 import os
 from abc import ABC, abstractmethod
@@ -9,6 +11,7 @@ from anndata import AnnData
 from yacs.config import CfgNode as CN
 
 from interscale.data import GraphDataset
+from interscale.data._graph_dataset import InMemoryGraphDataset
 from interscale.tl.geome_utils import graphs, prepare_a2d_dataset
 from interscale.tl.utils import get_model_filename_prefix
 
@@ -77,6 +80,7 @@ class BaseModel(ABC):
         self.history_ = None
 
         self.class_weights = None
+        self.train_label_counts = None
         if self._cfg.optim.loss == "WeightedCE":
             self.class_weights = self._compute_train_class_weights(dataset)
 
@@ -94,6 +98,7 @@ class BaseModel(ABC):
         """
         classes = self.class_names
         counts = np.asarray(dataset.label_counts(self.prediction_level), dtype=np.float64)
+        self.train_label_counts = counts.tolist()
         if (counts == 0).any():
             missing = [c for c, n in zip(classes, counts, strict=True) if n == 0]
             raise ValueError(f"Classes {missing} have no training units; WeightedCE weights undefined.")
@@ -237,6 +242,56 @@ class BaseModel(ABC):
             model_save_path,
             **save_kwargs,
         )
+
+    def export(self, dir_path: str | os.PathLike) -> None:
+        """Write a folder that :meth:`from_export` rebuilds this model from, without its training data.
+
+        The folder holds ``config.yaml`` (the full run config, including the graph settings
+        :meth:`get_model_output` rebuilds graphs with), ``model.pt`` (the module state dict) and
+        ``metadata.json`` (model class, ordered genes and classes, training label counts).
+
+        Parameters
+        ----------
+        dir_path
+            A directory that does not exist yet.
+        """
+        path = os.fspath(dir_path)
+        os.makedirs(path)
+        with open(os.path.join(path, "config.yaml"), "w") as f:
+            f.write(self._cfg.dump())
+        torch.save(self.module.state_dict(), os.path.join(path, SAVE_KEYS.MODEL_FNAME))
+        metadata = {
+            "model": f"{type(self).__module__}.{type(self).__qualname__}",
+            "var_names": self.var_names,
+            "class_names": self.class_names,
+            "train_label_counts": self.train_label_counts,
+        }
+        with open(os.path.join(path, "metadata.json"), "w") as f:
+            json.dump(metadata, f, indent=2)
+
+    @classmethod
+    def from_export(cls, dir_path: str | os.PathLike) -> "BaseModel":
+        """Rebuild a trained model from a folder written by :meth:`export`.
+
+        Called on :class:`BaseModel`, returns the class named in ``metadata.json``; called on a
+        subclass, raises unless the export is that class.
+        """
+        path = os.fspath(dir_path)
+        with open(os.path.join(path, "metadata.json")) as f:
+            metadata = json.load(f)
+        with open(os.path.join(path, "config.yaml")) as f:
+            cfg = CN.load_cfg(f)
+        cfg.freeze()
+        module_name, _, class_name = metadata["model"].rpartition(".")
+        model_cls = getattr(importlib.import_module(module_name), class_name)
+        if not issubclass(model_cls, cls):
+            raise TypeError(f"{path} holds a {metadata['model']}, not a {cls.__name__}")
+        dataset = _ExportedDataset(metadata["var_names"], metadata["class_names"], metadata["train_label_counts"])
+        model = model_cls(dataset, cfg)
+        state = torch.load(os.path.join(path, SAVE_KEYS.MODEL_FNAME), map_location="cpu", weights_only=True)
+        model.module.load_state_dict(state)
+        model.is_trained_ = True
+        return model
 
     def _check_saved_attrs(self, attrs: dict | None, path: str) -> None:
         """Raise if a checkpoint was written for different genes or classes than ``self``."""
@@ -396,3 +451,14 @@ class BaseModel(ABC):
         model.is_trained_ = True
 
         return model
+
+
+class _ExportedDataset(InMemoryGraphDataset):
+    """The metadata an exported model was built from, with no graphs."""
+
+    def __init__(self, var_names, class_names, train_label_counts):
+        super().__init__([], var_names=var_names, class_names=class_names)
+        self._train_label_counts = train_label_counts
+
+    def label_counts(self, level):
+        return np.asarray(self._train_label_counts, dtype=np.float64)
