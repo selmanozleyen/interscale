@@ -248,13 +248,13 @@ class BaseModel(ABC):
             **save_kwargs,
         )
 
-    def export(self, dir_path: str | os.PathLike, overwrite: bool = False) -> None:
-        """Write the model in modelbinder's Hub layout, so :meth:`from_export` rebuilds it without data.
+    def save_pretrained(self, path: str | os.PathLike, *, overwrite: bool = False) -> None:
+        """Write the model in modelbinder's Hub layout, so :meth:`from_pretrained` rebuilds it without data.
 
         ``config.json`` holds the model class, the full run config (including the graph settings
         :meth:`get_model_output` rebuilds graphs with), the ordered genes and classes and the
         training label counts; ``module/model.safetensors`` holds the weights. Upload the folder
-        with ``hf upload <repo_id> <dir_path>``.
+        with ``hf upload <repo_id> <path>``.
         """
         spec = InterscaleModelConfig(
             model=f"{type(self).__module__}.{type(self).__qualname__}",
@@ -263,14 +263,14 @@ class BaseModel(ABC):
             class_names=self.class_names,
             train_label_counts=self.train_label_counts,
         )
-        save_pretrained(dir_path, spec, {"module": self.module.state_dict()}, overwrite=overwrite)
+        save_pretrained(path, spec, {"module": self.module.state_dict()}, overwrite=overwrite)
 
     @classmethod
-    def from_export(cls, path_or_repo_id: str | os.PathLike, *, revision: str | None = None) -> "BaseModel":
-        """Rebuild a trained model, in eval mode, from a folder written by :meth:`export` or a Hub repo id.
+    def from_pretrained(cls, path_or_repo_id: str | os.PathLike, *, revision: str | None = None) -> "BaseModel":
+        """Rebuild a trained model, in eval mode, from a folder written by :meth:`save_pretrained` or a Hub repo id.
 
-        Called on :class:`BaseModel`, returns the class the export names; called on a subclass,
-        raises unless the export is that class.
+        Called on :class:`BaseModel`, returns the class the folder names; called on a subclass,
+        raises unless the folder holds that class.
         """
         spec, states = load_pretrained(path_or_repo_id, revision=revision)
         if not isinstance(spec, InterscaleModelConfig):

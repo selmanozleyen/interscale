@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning][].
 
 ### Added
 
-- `BaseModel.export` and `BaseModel.from_export`: save a trained model in modelbinder's Hub layout
+- `BaseModel.save_pretrained` and `BaseModel.from_pretrained`: save a trained model in modelbinder's Hub layout
   (`config.json`, `module/model.safetensors`) and rebuild it from a folder or a Hub repo id without
   its training data.
 - Anchor-point / distance-zone analysis of a latent dimension (`interscale.tl.anchors`,

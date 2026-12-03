@@ -163,16 +163,16 @@ def test_get_model_output_rejects_an_adata_with_other_genes(make_cfg, classifica
 
 
 @pytest.mark.parametrize("loss", ["CrossEntropy", "WeightedCE"])
-def test_export_reloads_without_data_and_reproduces_outputs(
+def test_pretrained_reloads_without_data_and_reproduces_outputs(
     make_cfg, classification_dataset, make_spatial_adata, tmp_path, loss
 ):
     from interscale.model.base._base_model import BaseModel
 
     model = LocalModel(classification_dataset, make_cfg(loss=loss))
     model.is_trained_ = True
-    model.export(tmp_path / "export")
+    model.save_pretrained(tmp_path / "export")
 
-    loaded = BaseModel.from_export(tmp_path / "export")
+    loaded = BaseModel.from_pretrained(tmp_path / "export")
     assert type(loaded) is LocalModel
     assert (loaded.var_names, loaded.class_names) == (model.var_names, model.class_names)
     if loss == "WeightedCE":
@@ -188,13 +188,13 @@ def test_export_reloads_without_data_and_reproduces_outputs(
         "model.safetensors",
     ]
     with pytest.raises(FileExistsError):
-        model.export(tmp_path / "export")
+        model.save_pretrained(tmp_path / "export")
 
 
 @pytest.mark.parametrize(
     "model_name", ["local_model.LocalModel", "global_model.GlobalModel", "combined_model.CombinedModel"]
 )
-def test_every_model_type_exports(make_cfg, classification_dataset, tmp_path, model_name):
+def test_every_model_type_saves_pretrained(make_cfg, classification_dataset, tmp_path, model_name):
     """modelbinder refuses weights that share memory, and a config it cannot write as JSON."""
     import importlib
 
@@ -203,9 +203,9 @@ def test_every_model_type_exports(make_cfg, classification_dataset, tmp_path, mo
     module_name, class_name = model_name.split(".")
     cls = getattr(importlib.import_module(f"interscale.model.{module_name}"), class_name)
     model = cls(classification_dataset, make_cfg())
-    model.export(tmp_path / "export")
+    model.save_pretrained(tmp_path / "export")
 
-    loaded = BaseModel.from_export(tmp_path / "export")
+    loaded = BaseModel.from_pretrained(tmp_path / "export")
     assert type(loaded) is cls
     for key, value in model.module.state_dict().items():
         assert torch.equal(value, loaded.module.state_dict()[key])
