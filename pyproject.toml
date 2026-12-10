@@ -38,7 +38,7 @@ dependencies = [
   "scvi-tools>=0.19",
   # for debug logging (referenced from the issue template)
   "session-info2",
-  "squidpy>=1.8.4",
+  "squidpy>=1.7",
   "torch>=2",
   "torch-geometric>=2",
   "torchmetrics>=1.8",
@@ -100,9 +100,21 @@ envs.hatch-test.matrix = [
 envs.hatch-test.overrides.matrix.deps.env-vars = [
   { key = "UV_PRERELEASE", value = "allow", if = [ "pre" ] },
 ]
+# hatch installs with `uv pip`, which does not read [tool.uv] sources, so the pre-release
+# matrix -- the only one that can resolve scanpy 1.13 -- needs squidpy's git main spelled out
+# again here. Drop it together with sources.squidpy below once squidpy > 1.8.3 ships.
+envs.hatch-test.overrides.matrix.deps.extra-dependencies = [
+  { value = "squidpy @ git+https://github.com/scverse/squidpy@main", if = [ "pre" ] },
+]
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 
 [tool.uv]
+# squidpy <= 1.8.3 reaches into the private scanpy.plotting._tools, which the scanpy 1.13
+# plotting rewrite moved under scanpy.plotting.legacy, so `import squidpy` -- and through it
+# `import interscale` -- fails on scanpy >= 1.13.0a2. squidpy's main branch already imports
+# from either location, so take it from git and keep scanpy uncapped here. uv.lock pins the
+# exact commit. Drop this once squidpy > 1.8.3 is on PyPI and bump the floor instead.
+sources.squidpy = { git = "https://github.com/scverse/squidpy", branch = "main" }
 # geome's GraphDataset and GraphDataModule (moved from InterScale) are on its feat/graph-dataset branch, not on
 # PyPI yet: a sibling checkout of that branch. Back to a version bound once released.
 sources.geome = { path = "../geome", editable = true }

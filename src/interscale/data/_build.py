@@ -19,8 +19,10 @@ import warnings
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+import scipy.sparse as sp
 from annchain import InputPaths, Plan
-from annchain_anndata import add_nonzero_mask, add_spatial_neighbors, memory_size, select
+from annchain_anndata import add_nonzero_mask, memory_size, select
 from anndata import AnnData
 from anndata.acc import A
 from geome import GraphDataset, graph_rows
@@ -30,6 +32,8 @@ from yacs.config import CfgNode as CN
 
 from ._neighbors import spatial_graph
 
+#: The ``obsp`` matrix holding the graphs in a store.
+EDGES = "spatial_connectivities"
 #: The obs column marking cells with expression.
 EXPRESSED = "interscale_expressed"
 X = ("layers", None)
@@ -37,8 +41,12 @@ _DROP_EMPTY = {"step": "anndata:add_nonzero_mask", "inputs": {"adata": "adata"},
 
 
 def _edges(keys) -> dict[str, str]:
-    """The ``obsp`` matrix of each sample key's graphs, in memory and in a store."""
+    """The ``obsp`` matrix of each sample key's graphs in memory, where one AnnData holds every key's."""
     return {key: f"{key}_connectivities" for key in keys}
+
+
+def _neighbors_kwargs(cfg: CN) -> dict:
+    return {k: v for k, v in dict(cfg.dataset.spatial_neigbors_kwargs).items() if k != "library_key"}
 
 
 def _embeddings_key(cfg: CN) -> str | None:
@@ -108,14 +116,15 @@ def _neighbors(cfg: CN) -> dict:
 def _chain(cfg: CN, key: str, target: Path | None = None, *, drop_empty: bool) -> list[dict]:
     """The annchain steps from an AnnData (``adata``) to sample key ``key``'s graphs, in memory or in ``target``.
 
-    Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{key}_connectivities"]``), then the cells
-    are sorted so each value is one contiguous run of rows: in memory, or streamed into the zarr store ``target``
-    (``anndata:write_sorted``) and read back backed. With ``drop_empty`` the cells with no expression (the
+    Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{key}_connectivities"]`` in memory,
+    ``obsp["spatial_connectivities"]`` in a store), then the cells are sorted so each value is one contiguous run of
+    rows: in memory, or streamed into the zarr store ``target`` (``anndata:write_sorted``) and read back backed. With ``drop_empty`` the cells with no expression (the
     ``EXPRESSED`` column, from ``_DROP_EMPTY``) are in no graph and left out of the sorted cells.
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if drop_empty else None
-    neighbors = {"use": ["obsm", "spatial"], "key": key, "library": by, "mask_obs": mask, **_neighbors(cfg)}
+    graph = key if target is None else "spatial"  # a store holds one key: obsp["spatial_connectivities"]
+    neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **_neighbors(cfg)}
     sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
     if target is not None:
         sort |= {"step": "anndata:write_sorted", "target": {"path": str(target), "overwrite": True}}
@@ -129,9 +138,12 @@ def load_training_adata(cfg: CN) -> AnnData:
     """Read ``cfg.dataset.h5ad_data`` into memory, drop cells with no expression and apply
     ``cfg.dataset.segmentation_robustness`` (``[node_fraction, overflow_fraction]``) if set.
     """
-    adata = Plan({"source": InputPaths(cfg.dataset.h5ad_data)}, _source_steps(cfg)).run()["adata"]
+    import scanpy as sc
+
+    adata = sc.read_h5ad(cfg.dataset.h5ad_data)
     add_nonzero_mask(adata, use=X, out=["obs", EXPRESSED])
     adata = select(adata, mask=["obs", EXPRESSED])
+    print(adata)
     if cfg.dataset.segmentation_robustness is not None:
         # Imported only when needed: importing interscale.pp currently fails, because its
         # __init__ imports modules (background, donor_scale) that are not in the repository.
@@ -168,13 +180,27 @@ def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str |
     """
     path = Path(path)
     stored = not isinstance(source, AnnData)
-    for key in cfg.dataset.sample_key:  # ponytail: a stored source is read once per key; load once if keys multiply
+    for key in cfg.dataset.sample_key:  # each key's plan gets its own copy: every store's graphs are "spatial"
         steps = _chain(cfg, key, path / f"{key}.zarr", drop_empty=stored)
         if stored:
             Plan({"source": InputPaths(source)}, [*_source_steps(cfg, **load), _DROP_EMPTY, *steps]).run()
         else:
-            Plan({"adata": source}, steps).run()
+            Plan({"adata": source.copy()}, steps).run()
     return path
+
+
+def _connectivities(adata: AnnData, groups: pd.Series, cfg: CN) -> sp.csr_matrix:
+    """``n_obs x n_obs`` neighbours that never cross values of ``groups`` (one value per row of ``adata``).
+
+    One squidpy call with the groups as libraries, the same graphs as building each group alone. Rows whose group
+    is missing get no neighbours, and unused categories are ignored. ``adata`` is not changed.
+    """
+    keep = np.flatnonzero(groups.notna().to_numpy())
+    libraries = pd.Categorical(groups.iloc[keep].astype(str))
+    part = AnnData(obs=pd.DataFrame({"library": libraries}), obsm={"spatial": np.asarray(adata.obsm["spatial"])[keep]})
+    conn = sp.coo_matrix(spatial_graph(part, library_key="library", copy=True, **_neighbors_kwargs(cfg))[0])
+    n = adata.n_obs
+    return sp.csr_matrix((conn.data, (keep[conn.row], keep[conn.col])), shape=(n, n))
 
 
 def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
@@ -186,13 +212,14 @@ def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
     is left in ``adata``.
     """
     key = cfg.dataset.sample_key[0]
-    add_spatial_neighbors(adata, use=["obsm", "spatial"], key="_inference", library=[["obs", key]], **_neighbors(cfg))
+    edges = f"_{key}_connectivities"
+    adata.obsp[edges] = _connectivities(adata, adata.obs[key], cfg)
     try:
         x, extra = _fields(cfg)
-        dataset = GraphDataset(adata, by=key, x=x, extra=extra, edges="_inference_connectivities")
+        dataset = GraphDataset(adata, by=key, x=x, extra=extra, edges=edges)
         graphs = [dataset[i] for i in range(len(dataset))]
     finally:
-        del adata.obsp["_inference_connectivities"], adata.obsp["_inference_distances"]
+        del adata.obsp[edges]
     rows = graph_rows(adata.obs, [key])[1]  # the order GraphDataset numbers its graphs in
     return list(zip(rows, graphs, strict=True))
 
@@ -201,14 +228,14 @@ def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of the stores in ``path``: one ``<sample key>.zarr`` per key.
 
     Each store holds the cells ordered so each ``[split_key, key]`` value is one contiguous run of rows, with the
-    graphs in ``obsp[f"{key}_connectivities"]`` (:func:`write_graph_stores`). geome raises if a store is not
+    graphs in ``obsp["spatial_connectivities"]`` (:func:`write_graph_stores`). geome raises if a store is not
     ordered or lacks the graphs.
     """
     path = Path(path)
     sources = {key: path / f"{key}.zarr" for key in cfg.dataset.sample_key}
     if missing := [str(p) for p in sources.values() if not p.exists()]:
         raise FileNotFoundError(f"no graph store {missing}: write_graph_stores writes one per sample key.")
-    return _datasets(sources, cfg, _edges(sources))
+    return _datasets(sources, cfg, dict.fromkeys(sources, EDGES))
 
 
 def load_graph_datasets(cfg: CN) -> list:

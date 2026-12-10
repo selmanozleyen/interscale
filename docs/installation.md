@@ -1,6 +1,6 @@
 # Installation
 
-InterScale is available in Python >=3.13. All tutorials can be run with CPU support. However, depending on the dataset size, we recommend to train InterScale models on a device with GPU support.
+InterScale is available in Python >=3.12. All tutorials can be run with CPU support. However, depending on the dataset size, we recommend to train InterScale models on a device with GPU support.
 
 For the fastest installation experience for unimodal training, use the [uv] package manager within a [python-venv] environment. For example, run:
 

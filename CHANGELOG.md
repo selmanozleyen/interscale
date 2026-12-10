@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning][].
 - Preprocessing runs on annchain: one chain of annchain-anndata steps per sample key (drop cells with no
   expression, build each graph's neighbours, sort each graph into one run of rows), in memory or, through
   `anndata:write_sorted`, into a zarr store. `interscale.data.write_graph_stores` writes the stores again; above
-  `dataset.memory_limit` (GiB, default 16) training writes them to `dataset.spill_path`, or warns. Graphs are in
-  `obsp["<sample key>_connectivities"]`. Breaking: anndata >= 0.14; `add_graphs` is removed;
+  `dataset.memory_limit` (GiB, default 16) training writes them to `dataset.spill_path`, or warns.
+  Breaking: anndata >= 0.14; `add_graphs` is removed;
   `docs/preprocessing-spec.md` is removed, its pipeline replaced by the chain.
 
 ### Deprecated
