@@ -14,8 +14,7 @@ authors = [
   { name = "Francesca Drummer" },
   { name = "Sara Jimenez" },
 ]
-# Preprocessing runs on annchain-anndata, which needs >= 3.13 (and anndata >= 0.14). Claiming
-# less only makes the resolver back-solve to old releases on the older interpreter (#59).
+# The scverse stack InterScale sits on -- anndata, scanpy, squidpy, scvi-tools -- all require >= 3.13.
 requires-python = ">=3.13"
 classifiers = [
   "Programming Language :: Python :: 3 :: Only",
@@ -30,8 +29,7 @@ dependencies = [
   "fast-array-utils[accel]",
   "geome",
   "lightning>=2",
-  # No floor on numpy/scipy: requires-python >= 3.13 already rules out everything older than
-  # their first cp313 wheels, and the remaining floors below are API gates, not install gates.
+  # No floor on numpy/scipy: `requires-python` already rules out old versions
   "numpy",
   "pandas",
   "scanpy",
@@ -51,7 +49,7 @@ dependencies = [
   "zarr>=3.3,<3.5",
 ]
 # https://docs.pypi.org/project_metadata/#project-urls
-urls.Documentation = "https://icb-interscale.readthedocs.io/"
+urls.Documentation = "https://interscale.readthedocs.io/"
 urls.Homepage = "https://github.com/theislab/interscale"
 urls.Source = "https://github.com/theislab/interscale"
 

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning][].
   expression, build each graph's neighbours, sort each graph into one run of rows), in memory or, through
   `anndata:write_sorted`, into a zarr store. `interscale.data.write_graph_stores` writes the stores again; above
   `dataset.memory_limit` (GiB, default 16) training writes them to `dataset.spill_path`, or warns. Graphs are in
-  `obsp["<sample key>_connectivities"]`. Breaking: Python >= 3.13 and anndata >= 0.14; `add_graphs` is removed;
+  `obsp["<sample key>_connectivities"]`. Breaking: anndata >= 0.14; `add_graphs` is removed;
   `docs/preprocessing-spec.md` is removed, its pipeline replaced by the chain.
 
 ### Deprecated
@@ -80,8 +80,8 @@ and this project adheres to [Semantic Versioning][].
   `DualDecoderCombinedModule.compute_separate_losses` takes it as an optional fifth argument.
 - `LocalModule._common_step` returned a 4-tuple where the training plan unpacked 5; it now
   matches the 6-tuple contract of the other modules.
-- **`requires-python` is now `>=3.12`**, was `>=3.11`, and the test matrix's lower rung moves
-  with it. anndata, scanpy, squidpy and scvi-tools all require 3.12 already, so the 3.11 claim
+- **`requires-python` is now `>=3.13`**, was `>=3.11`, and the test matrix's lower rung moves with it.
+  anndata, scanpy, squidpy and scvi-tools all require 3.12 already, so the 3.11 claim
   only told the resolver to back-solve to years-old releases of them on that interpreter — the
   "old and broken versions" of #59.
 - Dependency bounds were loosened (#59). `scanpy` no longer carries a `<1.13` upper bound: the
