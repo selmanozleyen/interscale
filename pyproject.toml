@@ -25,7 +25,7 @@ classifiers = [
 dynamic = [ "version" ]
 dependencies = [
   "annchain>=0.2",
-  "annchain-anndata[squidpy]", # preprocessing chain: nonzero mask, spatial neighbours, sort / write_sorted
+  "annchain-anndata[squidpy]", # preprocessing chain: nonzero mask, spatial neighbours, sort
   "anndata>=0.14",
   "fast-array-utils[accel]",
   "geome",
@@ -119,7 +119,7 @@ sources.squidpy = { git = "https://github.com/scverse/squidpy", branch = "main" 
 # geome's GraphDataset and GraphDataModule (moved from InterScale) are on its feat/graph-dataset branch, not on
 # PyPI yet: a sibling checkout of that branch. Back to a version bound once released.
 sources.geome = { path = "../geome", editable = true }
-# The steps InterScale's preprocessing chain needs (add_nonzero_mask, squidpy:add_spatial_neighbors, write_sorted)
+# The steps InterScale's preprocessing chain needs (add_mask without values, squidpy:add_spatial_neighbors, sort into a target)
 # are on annchain-anndata's feat/interscale-steps branch, not on PyPI yet: a sibling checkout of that branch.
 sources.annchain-anndata = { path = "../annchain-anndata-interscale", editable = true }
 

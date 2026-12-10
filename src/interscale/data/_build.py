@@ -8,7 +8,7 @@ steps of annchain-anndata (drop cells with no expression, neighbours, sort each 
 - **In memory**: :func:`load_graph_datasets` runs it on ``cfg.dataset.h5ad_data``, :func:`build_graph_datasets`
   on a given AnnData.
 - **Graph stores**: :func:`write_graph_stores` streams each key's sorted cells into ``<key>.zarr``
-  (``anndata:write_sorted``); :func:`open_graph_stores` opens them, from ``cfg.dataset.graph_store``, or from
+  (``anndata:sort`` with a ``target``); :func:`open_graph_stores` opens them, from ``cfg.dataset.graph_store``, or from
   ``cfg.dataset.spill_path`` when preparing the data in memory would take more than ``cfg.dataset.memory_limit_gib``.
 """
 
@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 from annchain import InputPaths, Plan
-from annchain_anndata import add_nonzero_mask, memory_size, select
+from annchain_anndata import add_mask, memory_size, select
 from anndata import AnnData
 from anndata.acc import A
 from geome import GraphDataset, graph_rows
@@ -40,7 +40,7 @@ EDGES = "spatial_connectivities"
 EXPRESSED = "interscale_expressed"
 _X_FIELD = ("layers", None)
 _NONZERO_MASK_STEP = {
-    "step": "anndata:add_nonzero_mask", "inputs": {"adata": "adata"}, "use": _X_FIELD, "out": ["obs", EXPRESSED],
+    "step": "anndata:add_mask", "inputs": {"adata": "adata"}, "use": _X_FIELD, "out": ["obs", EXPRESSED],
 }  # fmt: skip
 
 
@@ -124,8 +124,8 @@ def _chain(cfg: CN, key: str, target: Path | None = None, *, expressed_only: boo
 
     Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{key}_connectivities"]`` in memory,
     ``obsp["spatial_connectivities"]`` in a store), then the cells are sorted so each value is one contiguous run of
-    rows: in memory, or streamed into the zarr store ``target`` (``anndata:write_sorted``) and read back backed. With
-    ``expressed_only`` the cells with no expression (``EXPRESSED`` false) are in no graph and left out.
+    rows: in memory, or streamed into the zarr store ``target`` and read back backed. With ``expressed_only`` the cells
+    with no expression (``EXPRESSED`` false) are in no graph and left out.
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if expressed_only else None
@@ -133,7 +133,7 @@ def _chain(cfg: CN, key: str, target: Path | None = None, *, expressed_only: boo
     neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **_neighbors(cfg)}
     sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
     if target is not None:
-        sort |= {"step": "anndata:write_sorted", "target": {"path": str(target), "overwrite": True}}
+        sort["target"] = {"path": str(target), "overwrite": True}
     return [
         {"step": "squidpy:add_spatial_neighbors", "inputs": {"adata": "adata"}, **neighbors},
         {"step": "anndata:sort", **sort},
@@ -147,7 +147,7 @@ def load_training_adata(cfg: CN) -> AnnData:
     import scanpy as sc
 
     adata = sc.read_h5ad(cfg.dataset.h5ad_data)
-    add_nonzero_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
+    add_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
     adata = select(adata, mask=["obs", EXPRESSED])
     print(adata)
     if cfg.dataset.segmentation_robustness is not None:
@@ -188,7 +188,7 @@ def write_graph_stores(
 
     ``source`` is an AnnData, every cell kept and left unchanged, or a stored one (a path, read once per key), whose
     cells with no expression are dropped, as :func:`load_graph_datasets` drops them. ``backed`` fields of a zarr
-    source are read a block of rows at a time, never whole. Each store is written by ``anndata:write_sorted``.
+    source are read a block of rows at a time, never whole. Each store is written by ``anndata:sort`` with a ``target``.
     """
     path = Path(path)
     from_path = not isinstance(source, AnnData)
@@ -293,5 +293,5 @@ def load_graph_datasets(cfg: CN) -> list:
             stacklevel=2,
         )
     adata = Plan({"source": InputPaths(source)}, [_load_step()]).run()["adata"]
-    add_nonzero_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
+    add_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
     return _sorted_datasets(adata, cfg, expressed_only=True)

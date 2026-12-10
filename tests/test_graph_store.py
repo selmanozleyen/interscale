@@ -161,7 +161,7 @@ def test_only_generic_coordinates_are_supported(make_cfg, make_spatial_adata):
 def test_remove_zero_expression_cells_is_deprecated(make_spatial_adata):
     from interscale.tl import remove_zero_expression_cells
 
-    with pytest.warns(FutureWarning, match="add_nonzero_mask and select"):
+    with pytest.warns(FutureWarning, match=r"add_mask \(no values\) and select"):
         remove_zero_expression_cells(make_spatial_adata())
 
 

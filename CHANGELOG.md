@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning][].
 
 ### Deprecated
 
-- `interscale.tl.remove_zero_expression_cells`: use `annchain_anndata.add_nonzero_mask` and `select`.
+- `interscale.tl.remove_zero_expression_cells`: use `annchain_anndata.add_mask` without `values`, then `select`.
 
 ### Added
 
@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning][].
   runs the chain in memory; above `dataset.memory_limit_gib` (default 16) it writes stores under
   `dataset.spill_path` (reused while the source and graph settings are unchanged) and trains from them, or warns.
   With `dataset.graph_store` set to a directory of zarr stores, one `<sample key>.zarr` per key
-  (`interscale.data.write_graph_stores`, through `anndata:write_sorted`), training only opens them. Graphs are
+  (`interscale.data.write_graph_stores`, through `anndata:sort` with a `target`), training only opens them. Graphs are
   geome `GraphDataset`s in both cases. Breaking: anndata >= 0.14; `dataset.graph_store_dir` and
   `dataset.graph_store_shard_rows` are removed (old configs raise a `KeyError`), and so are
   `python -m interscale.preprocess`, `add_graphs` and `docs/preprocessing-spec.md`; `build_graph_datasets`

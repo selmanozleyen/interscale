@@ -6,7 +6,7 @@ import numpy as np
 
 def remove_zero_expression_cells(adata):
     warnings.warn(
-        "remove_zero_expression_cells is deprecated: use annchain_anndata.add_nonzero_mask and select.",
+        "remove_zero_expression_cells is deprecated: use annchain_anndata.add_mask (no values) and select.",
         FutureWarning,
         stacklevel=2,
     )

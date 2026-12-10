@@ -30,10 +30,10 @@ This is the main model class that can be used to define, train, and evaluate the
 
 Models are built from, and trained on, :class:`torch_geometric.data.Dataset` subclasses that follow a small contract: one graph per sample/window with `x [N, G]`, `edge_index` and, for classification, a one-hot `y [N, C]`, plus `var_names`, `class_names` and `label_counts()` as metadata. Training uses geome's `GraphDataset`, from one of two sources:
 
-Both are prepared by one [annchain](https://github.com/theislab/annchain) chain per sample key, of [annchain-anndata](https://github.com/theislab/annchain-anndata) steps: `anndata:add_nonzero_mask` (cells with no expression), `squidpy:add_spatial_neighbors` (each graph's neighbours, built on its own cells) and `anndata:sort` (each graph one contiguous run of rows).
+Both are prepared by one [annchain](https://github.com/theislab/annchain) chain per sample key, of [annchain-anndata](https://github.com/theislab/annchain-anndata) steps: `anndata:add_mask` without `values` (cells with no expression), `squidpy:add_spatial_neighbors` (each graph's neighbours, built on its own cells) and `anndata:sort` (each graph one contiguous run of rows).
 
 - **In memory**: `load_graph_datasets` reads `dataset.h5ad_data` and runs the chain in memory; `build_graph_datasets` runs it on an AnnData you have. With `dataset.segmentation_robustness`, `load_training_adata` applies the noise first.
-- **Graph stores**: one `<sample key>.zarr` per key, written by `write_graph_stores`, whose last step is `anndata:write_sorted`: the cells are streamed into the store a block of rows at a time. Set `dataset.graph_store` to their directory and training only opens them. Without it, a dataset that takes more than `dataset.memory_limit_gib` to load is written to stores in `dataset.spill_path` and trained from there (with no `spill_path` it is loaded anyway, with a warning).
+- **Graph stores**: one `<sample key>.zarr` per key, written by `write_graph_stores`, whose last step is `anndata:sort` with a `target`: the cells are streamed into the store a block of rows at a time. Set `dataset.graph_store` to their directory and training only opens them. Without it, a dataset that takes more than `dataset.memory_limit_gib` to load is written to stores in `dataset.spill_path` and trained from there (with no `spill_path` it is loaded anyway, with a warning).
 
 ```{eval-rst}
 .. currentmodule:: interscale
