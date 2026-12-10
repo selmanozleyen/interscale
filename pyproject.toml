@@ -14,25 +14,24 @@ authors = [
   { name = "Francesca Drummer" },
   { name = "Sara Jimenez" },
 ]
-# The scverse stack InterScale sits on -- anndata, scanpy, squidpy, scvi-tools -- all
-# require >= 3.12. Claiming 3.11 only made the resolver back-solve to years-old releases
-# of them on that interpreter (#59).
-requires-python = ">=3.12"
+# Preprocessing runs on annchain-anndata, which needs >= 3.13 (and anndata >= 0.14). Claiming
+# less only makes the resolver back-solve to old releases on the older interpreter (#59).
+requires-python = ">=3.13"
 classifiers = [
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
   "Programming Language :: Python :: 3.15",
 ]
 dynamic = [ "version" ]
 dependencies = [
-  "anndata>=0.13",           # anndata.acc accessors (geome.GraphDataset)
+  "anndata>=0.14",
+  "annchain-anndata[squidpy]", # preprocessing chain: nonzero mask, spatial neighbours, sort / write_sorted
   "fast-array-utils[accel]",
   "geome",
   "lightning>=2",
-  # No floor on numpy/scipy: requires-python >= 3.12 already rules out everything older than
-  # their first cp312 wheels, and the remaining floors below are API gates, not install gates.
+  # No floor on numpy/scipy: requires-python >= 3.13 already rules out everything older than
+  # their first cp313 wheels, and the remaining floors below are API gates, not install gates.
   "numpy",
   "pandas",
   "scanpy",
@@ -41,7 +40,7 @@ dependencies = [
   "scvi-tools>=0.19",
   # for debug logging (referenced from the issue template)
   "session-info2",
-  "squidpy>=1.7",
+  "squidpy>=1.8.4",
   "torch>=2",
   "torch-geometric>=2",
   "torchmetrics>=1.8",
@@ -94,7 +93,7 @@ envs.docs.scripts.open = "python -m webbrowser -t docs/_build/html/index.html"
 envs.docs.dependency-groups = [ "doc" ]
 envs.hatch-test.matrix = [
   # Test the lowest and highest supported Python versions with normal deps
-  { deps = [ "stable" ], python = [ "3.12", "3.14" ] },
+  { deps = [ "stable" ], python = [ "3.13", "3.14" ] },
   # Test the newest supported Python version also with pre-release deps
   { deps = [ "pre" ], python = [ "3.14" ] },
 ]
@@ -103,24 +102,15 @@ envs.hatch-test.matrix = [
 envs.hatch-test.overrides.matrix.deps.env-vars = [
   { key = "UV_PRERELEASE", value = "allow", if = [ "pre" ] },
 ]
-# hatch installs with `uv pip`, which does not read [tool.uv] sources, so the pre-release
-# matrix -- the only one that can resolve scanpy 1.13 -- needs squidpy's git main spelled out
-# again here. Drop it together with sources.squidpy below once squidpy > 1.8.3 ships.
-envs.hatch-test.overrides.matrix.deps.extra-dependencies = [
-  { value = "squidpy @ git+https://github.com/scverse/squidpy@main", if = [ "pre" ] },
-]
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 
 [tool.uv]
 # geome's GraphDataset and GraphDataModule (moved from InterScale) are on its feat/graph-dataset branch, not on
 # PyPI yet: a sibling checkout of that branch. Back to a version bound once released.
 sources.geome = { path = "../geome", editable = true }
-# squidpy <= 1.8.3 reaches into the private scanpy.plotting._tools, which the scanpy 1.13
-# plotting rewrite moved under scanpy.plotting.legacy, so `import squidpy` -- and through it
-# `import interscale` -- fails on scanpy >= 1.13.0a2. squidpy's main branch already imports
-# from either location, so take it from git and keep scanpy uncapped here. uv.lock pins the
-# exact commit. Drop this once squidpy > 1.8.3 is on PyPI and bump the floor instead.
-sources.squidpy = { git = "https://github.com/scverse/squidpy", branch = "main" }
+# The steps InterScale's preprocessing chain needs (add_nonzero_mask, squidpy:add_spatial_neighbors, write_sorted)
+# are on annchain-anndata's feat/interscale-steps branch, not on PyPI yet: a sibling checkout of that branch.
+sources.annchain-anndata = { path = "../annchain-anndata-interscale", editable = true }
 
 [tool.ruff]
 line-length = 120

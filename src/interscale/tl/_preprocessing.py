@@ -1,9 +1,15 @@
+import warnings
 from typing import Literal
 
 import numpy as np
 
 
 def remove_zero_expression_cells(adata):
+    warnings.warn(
+        "remove_zero_expression_cells is deprecated: use annchain_anndata.add_nonzero_mask and select.",
+        FutureWarning,
+        stacklevel=2,
+    )
     zero_expression_cells = np.array(adata.X.sum(axis=1) == 0).flatten()
     print(f"Nr. of zero expression cells: {zero_expression_cells.sum()}")
     if zero_expression_cells.sum() > 0:

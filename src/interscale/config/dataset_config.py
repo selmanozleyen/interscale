@@ -24,9 +24,12 @@ def get_dataset_cfg(cfg):
     cfg.dataset.layer_key = None  # default: .X
     cfg.dataset.sample_key = []
     cfg.dataset.split_key = "split"
-    # Directory of graph stores prepared by the preprocessing pipeline (docs/preprocessing-spec.md), one
-    # <sample key>.zarr per key; training only opens them. None: h5ad_data is read and prepared in memory.
+    # Directory of graph stores, one <sample key>.zarr per key (interscale.data.write_graph_stores); training only
+    # opens them. None: h5ad_data is prepared in memory, or sorted into stores in spill_path if loading it takes
+    # more than memory_limit GiB (with no spill_path it is loaded anyway, with a warning).
     cfg.dataset.graph_store = None
+    cfg.dataset.memory_limit = 16.0
+    cfg.dataset.spill_path = None
 
     cfg.dataset.batch_size = 32
     cfg.dataset.train_size = 0.7
