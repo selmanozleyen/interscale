@@ -24,8 +24,9 @@ classifiers = [
 ]
 dynamic = [ "version" ]
 dependencies = [
-  "anndata>=0.14",
+  "annchain>=0.2",
   "annchain-anndata[squidpy]", # preprocessing chain: nonzero mask, spatial neighbours, sort / write_sorted
+  "anndata>=0.14",
   "fast-array-utils[accel]",
   "geome",
   "lightning>=2",

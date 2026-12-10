@@ -9,11 +9,13 @@ steps of annchain-anndata (drop cells with no expression, neighbours, sort each 
   on a given AnnData.
 - **Graph stores**: :func:`write_graph_stores` streams each key's sorted cells into ``<key>.zarr``
   (``anndata:write_sorted``); :func:`open_graph_stores` opens them, from ``cfg.dataset.graph_store``, or from
-  ``cfg.dataset.spill_path`` when loading the data would take more than ``cfg.dataset.memory_limit`` GiB.
+  ``cfg.dataset.spill_path`` when preparing the data in memory would take more than ``cfg.dataset.memory_limit_gib``.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import warnings
 from pathlib import Path
@@ -30,14 +32,16 @@ from torch.utils.data import ConcatDataset
 from torch_geometric.data import Data
 from yacs.config import CfgNode as CN
 
-from ._neighbors import spatial_graph
+from ._neighbors import check_coord_type, spatial_graph
 
 #: The ``obsp`` matrix holding the graphs in a store.
 EDGES = "spatial_connectivities"
 #: The obs column marking cells with expression.
 EXPRESSED = "interscale_expressed"
-X = ("layers", None)
-_DROP_EMPTY = {"step": "anndata:add_nonzero_mask", "inputs": {"adata": "adata"}, "use": X, "out": ["obs", EXPRESSED]}
+_X_FIELD = ("layers", None)
+_NONZERO_MASK_STEP = {
+    "step": "anndata:add_nonzero_mask", "inputs": {"adata": "adata"}, "use": _X_FIELD, "out": ["obs", EXPRESSED],
+}  # fmt: skip
 
 
 def _edges(keys) -> dict[str, str]:
@@ -58,9 +62,14 @@ def _label_key(cfg: CN) -> str | None:
     return cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
 
 
+def _x_field(cfg: CN) -> tuple:
+    """The node features' field: X, or ``cfg.dataset.layer_key``."""
+    return _X_FIELD if cfg.dataset.layer_key is None else ("layers", cfg.dataset.layer_key)
+
+
 def _fields(cfg: CN) -> tuple:
     """``(x, extra)``: the node features and further per-cell arrays the model reads."""
-    x = A.X if cfg.dataset.layer_key is None else A.layers[cfg.dataset.layer_key]
+    x = A.from_json(list(_x_field(cfg)))
     embeddings = _embeddings_key(cfg)
     return x, {} if embeddings is None else {"embeddings": A.obsm[embeddings]}
 
@@ -97,32 +106,29 @@ class ConcatGraphDataset(ConcatDataset):
         return sum(d.label_counts(level) for d in self.datasets)
 
 
-def _source_steps(cfg: CN, backed: tuple = ()) -> list[dict]:
-    """Read ``cfg.dataset.h5ad_data`` (``source``), every field; ``backed`` ones stay on disk."""
-    return [{"step": "anndata:load", "inputs": {"source": "source"}, "backed": [list(f) for f in backed]}]
+def _load_step(backed: tuple = ()) -> dict:
+    """Read ``source``, every field; ``backed`` ones stay on disk."""
+    return {"step": "anndata:load", "inputs": {"source": "source"}, "backed": [list(f) for f in backed]}
 
 
 def _neighbors(cfg: CN) -> dict:
-    """``cfg.dataset.spatial_neigbors_kwargs`` as ``squidpy:add_spatial_neighbors`` parameters."""
+    """``cfg.dataset.spatial_neigbors_kwargs`` (radius, n_neighs) as ``squidpy:add_spatial_neighbors`` parameters."""
     kwargs = dict(cfg.dataset.spatial_neigbors_kwargs)
-    if (coord_type := kwargs.pop("coord_type", None)) not in (None, "generic"):
-        raise ValueError(f"coord_type={coord_type!r}: only generic coordinates are supported.")
+    check_coord_type(kwargs.pop("coord_type", None))
     kwargs.pop("library_key", None)  # the libraries are the graphs
-    if extra := sorted(set(kwargs) - {"radius", "n_neighs", "delaunay"}):
-        raise ValueError(f"dataset.spatial_neigbors_kwargs {extra}: only radius, n_neighs and delaunay are supported.")
     return kwargs
 
 
-def _chain(cfg: CN, key: str, target: Path | None = None, *, drop_empty: bool) -> list[dict]:
+def _chain(cfg: CN, key: str, target: Path | None = None, *, expressed_only: bool) -> list[dict]:
     """The annchain steps from an AnnData (``adata``) to sample key ``key``'s graphs, in memory or in ``target``.
 
     Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{key}_connectivities"]`` in memory,
     ``obsp["spatial_connectivities"]`` in a store), then the cells are sorted so each value is one contiguous run of
-    rows: in memory, or streamed into the zarr store ``target`` (``anndata:write_sorted``) and read back backed. With ``drop_empty`` the cells with no expression (the
-    ``EXPRESSED`` column, from ``_DROP_EMPTY``) are in no graph and left out of the sorted cells.
+    rows: in memory, or streamed into the zarr store ``target`` (``anndata:write_sorted``) and read back backed. With
+    ``expressed_only`` the cells with no expression (``EXPRESSED`` false) are in no graph and left out.
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
-    mask = ["obs", EXPRESSED] if drop_empty else None
+    mask = ["obs", EXPRESSED] if expressed_only else None
     graph = key if target is None else "spatial"  # a store holds one key: obsp["spatial_connectivities"]
     neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **_neighbors(cfg)}
     sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
@@ -141,7 +147,7 @@ def load_training_adata(cfg: CN) -> AnnData:
     import scanpy as sc
 
     adata = sc.read_h5ad(cfg.dataset.h5ad_data)
-    add_nonzero_mask(adata, use=X, out=["obs", EXPRESSED])
+    add_nonzero_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
     adata = select(adata, mask=["obs", EXPRESSED])
     print(adata)
     if cfg.dataset.segmentation_robustness is not None:
@@ -159,34 +165,49 @@ def load_training_adata(cfg: CN) -> AnnData:
 def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of an in-memory AnnData, every cell kept.
 
-    Per sample key, :func:`_chain` adds that key's graphs to ``adata`` (``obsp[f"{key}_connectivities"]``) and
-    sorts a copy of the cells.
+    Per sample key, :func:`_chain` adds that key's graphs to ``adata`` (``obsp[f"{key}_connectivities"]`` and
+    ``_distances``, replacing any there) and sorts a copy of the cells: 1 + n_keys copies at the peak.
     """
-    return _sorted_datasets(adata, cfg, drop_empty=False)
+    return _sorted_datasets(adata, cfg, expressed_only=False)
 
 
-def _sorted_datasets(adata: AnnData, cfg: CN, *, drop_empty: bool) -> list:
+def _sorted_datasets(adata: AnnData, cfg: CN, *, expressed_only: bool) -> list:
     keys = cfg.dataset.sample_key
-    sources = {key: Plan({"adata": adata}, _chain(cfg, key, drop_empty=drop_empty)).run()["sorted"] for key in keys}
+    sources = {}
+    for key in keys:
+        for kind in ("connectivities", "distances"):  # annchain refuses to overwrite; rebuilding replaces them
+            adata.obsp.pop(f"{key}_{kind}", None)
+        sources[key] = Plan({"adata": adata}, _chain(cfg, key, expressed_only=expressed_only)).run()["sorted"]
     return _datasets(sources, cfg, _edges(keys))
 
 
-def write_graph_stores(source: AnnData | str | os.PathLike, cfg: CN, path: str | os.PathLike, **load) -> Path:
+def write_graph_stores(
+    source: AnnData | str | os.PathLike, cfg: CN, path: str | os.PathLike, *, backed: tuple = ()
+) -> Path:
     """Write one ``<sample key>.zarr`` per key into ``path`` (replacing any there), for :func:`open_graph_stores`.
 
-    ``source`` is an AnnData, every cell kept, or a stored one (a path), whose cells with no expression are dropped,
-    as :func:`load_graph_datasets` drops them. ``load`` (``backed=[...]``) goes to ``anndata:load``; with a zarr
-    source, a backed X or layer is never in memory whole. Each store is written by ``anndata:write_sorted``.
+    ``source`` is an AnnData, every cell kept and left unchanged, or a stored one (a path, read once per key), whose
+    cells with no expression are dropped, as :func:`load_graph_datasets` drops them. ``backed`` fields of a zarr
+    source are read a block of rows at a time, never whole. Each store is written by ``anndata:write_sorted``.
     """
     path = Path(path)
-    stored = not isinstance(source, AnnData)
+    from_path = not isinstance(source, AnnData)
     for key in cfg.dataset.sample_key:  # each key's plan gets its own copy: every store's graphs are "spatial"
-        steps = _chain(cfg, key, path / f"{key}.zarr", drop_empty=stored)
-        if stored:
-            Plan({"source": InputPaths(source)}, [*_source_steps(cfg, **load), _DROP_EMPTY, *steps]).run()
+        steps = _chain(cfg, key, path / f"{key}.zarr", expressed_only=from_path)
+        if from_path:
+            Plan({"source": InputPaths(source)}, [_load_step(backed), _NONZERO_MASK_STEP, *steps]).run()
         else:
             Plan({"adata": source.copy()}, steps).run()
     return path
+
+
+def _spill_dir(cfg: CN) -> Path:
+    """Where ``cfg``'s stores spill: a directory of ``spill_path`` named by the source and what shapes the graphs."""
+    source = Path(cfg.dataset.h5ad_data).resolve()
+    stat = source.stat()
+    graphs = [str(source), stat.st_size, stat.st_mtime_ns, cfg.dataset.split_key, list(cfg.dataset.sample_key)]
+    digest = hashlib.sha1(json.dumps([*graphs, _neighbors(cfg)], default=str).encode()).hexdigest()[:12]
+    return Path(cfg.dataset.spill_path) / f"{source.stem}-{digest}"
 
 
 def _connectivities(adata: AnnData, groups: pd.Series, cfg: CN) -> sp.csr_matrix:
@@ -242,9 +263,10 @@ def load_graph_datasets(cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of a run.
 
     From the stores in ``cfg.dataset.graph_store`` if set. Else ``cfg.dataset.h5ad_data`` is prepared in memory,
-    unless loading it takes more than ``cfg.dataset.memory_limit`` GiB: then it is sorted into stores in
-    ``cfg.dataset.spill_path`` (:func:`write_graph_stores`) and training reads them, or, with no ``spill_path``,
-    it is loaded anyway, with a warning.
+    unless that takes more than ``cfg.dataset.memory_limit_gib`` (the data, and a sorted copy per sample key): then
+    it is sorted into stores under ``cfg.dataset.spill_path`` (:func:`write_graph_stores`; reused while the source
+    and the graph settings are unchanged) and training reads them, or, with no ``spill_path``, it is loaded anyway,
+    with a warning. From a zarr source X and the features are streamed into the stores; an ``.h5ad`` is read whole.
     """
     if cfg.dataset.graph_store is not None:
         if cfg.dataset.segmentation_robustness is not None:
@@ -253,24 +275,23 @@ def load_graph_datasets(cfg: CN) -> list:
         return open_graph_stores(cfg.dataset.graph_store, cfg)
     if cfg.dataset.segmentation_robustness is not None:
         return build_graph_datasets(load_training_adata(cfg), cfg)
-    source, limit = cfg.dataset.h5ad_data, cfg.dataset.memory_limit
-    if (size := memory_size(source)) > limit * 2**30:
+    source, limit = cfg.dataset.h5ad_data, cfg.dataset.memory_limit_gib
+    keys = cfg.dataset.sample_key
+    if (need := memory_size(source) * (1 + len(keys))) > limit * 2**30:
         if cfg.dataset.spill_path is not None:
-            # From a zarr store, X (or the layer) is read a block of rows at a time; an .h5ad is read whole.
-            backed = (
-                ()
-                if Path(source).suffix in (".h5ad", ".h5")
-                else (X if cfg.dataset.layer_key is None else ("layers", cfg.dataset.layer_key),)
-            )
-            print(f"{source} needs {size / 2**30:.1f} GiB: sorting it into graph stores in {cfg.dataset.spill_path}")
-            return open_graph_stores(write_graph_stores(source, cfg, cfg.dataset.spill_path, backed=backed), cfg)
+            spill = _spill_dir(cfg)
+            if not (spill / "complete").exists():
+                backed = tuple(dict.fromkeys([_X_FIELD, _x_field(cfg)])) if Path(source).is_dir() else ()
+                print(f"{source} needs {need / 2**30:.1f} GiB in memory: sorting it into graph stores in {spill}")
+                write_graph_stores(source, cfg, spill, backed=backed)
+                (spill / "complete").touch()
+            return open_graph_stores(spill, cfg)
         warnings.warn(
-            f"{source} needs {size / 2**30:.1f} GiB in memory, above dataset.memory_limit ({limit} GiB); loading it "
-            "anyway. Raise dataset.memory_limit to load it without this warning, or set dataset.spill_path to sort it "
-            "into graph stores there and train from them.",
+            f"{source} needs {need / 2**30:.1f} GiB > dataset.memory_limit_gib; set dataset.spill_path to train from "
+            "stores.",
             UserWarning,
             stacklevel=2,
         )
-    adata = Plan({"source": InputPaths(source)}, _source_steps(cfg)).run()["adata"]
-    add_nonzero_mask(adata, use=X, out=["obs", EXPRESSED])
-    return _sorted_datasets(adata, cfg, drop_empty=True)
+    adata = Plan({"source": InputPaths(source)}, [_load_step()]).run()["adata"]
+    add_nonzero_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
+    return _sorted_datasets(adata, cfg, expressed_only=True)

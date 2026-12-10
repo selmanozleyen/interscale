@@ -10,15 +10,6 @@ and this project adheres to [Semantic Versioning][].
 
 ## [Unreleased]
 
-### Changed
-
-- Preprocessing runs on annchain: one chain of annchain-anndata steps per sample key (drop cells with no
-  expression, build each graph's neighbours, sort each graph into one run of rows), in memory or, through
-  `anndata:write_sorted`, into a zarr store. `interscale.data.write_graph_stores` writes the stores again; above
-  `dataset.memory_limit` (GiB, default 16) training writes them to `dataset.spill_path`, or warns.
-  Breaking: anndata >= 0.14; `add_graphs` is removed;
-  `docs/preprocessing-spec.md` is removed, its pipeline replaced by the chain.
-
 ### Deprecated
 
 - `interscale.tl.remove_zero_expression_cells`: use `annchain_anndata.add_nonzero_mask` and `select`.
@@ -44,13 +35,17 @@ and this project adheres to [Semantic Versioning][].
 
 ### Changed
 
-- Training data comes one of two ways (`interscale.data.load_graph_datasets`). Without
-  `dataset.graph_store`, InterScale reads `dataset.h5ad_data` and builds the graphs in memory as before.
-  With `dataset.graph_store` set to a directory of zarr stores prepared by the preprocessing pipeline
-  (`docs/preprocessing-spec.md`), one `<sample key>.zarr` per key, training only opens them. Graphs are
-  geome `GraphDataset`s in both cases. Breaking: `dataset.graph_store_dir` and
-  `dataset.graph_store_shard_rows` are removed (old configs raise a `KeyError`), and so is
-  `python -m interscale.preprocess`; InterScale no longer writes stores.
+- Training data comes one of two ways (`interscale.data.load_graph_datasets`), both prepared by one annchain
+  chain of annchain-anndata steps per sample key: drop cells with no expression, build each graph's neighbours,
+  sort each graph into one run of rows. Without `dataset.graph_store`, InterScale reads `dataset.h5ad_data` and
+  runs the chain in memory; above `dataset.memory_limit_gib` (default 16) it writes stores under
+  `dataset.spill_path` (reused while the source and graph settings are unchanged) and trains from them, or warns.
+  With `dataset.graph_store` set to a directory of zarr stores, one `<sample key>.zarr` per key
+  (`interscale.data.write_graph_stores`, through `anndata:write_sorted`), training only opens them. Graphs are
+  geome `GraphDataset`s in both cases. Breaking: anndata >= 0.14; `dataset.graph_store_dir` and
+  `dataset.graph_store_shard_rows` are removed (old configs raise a `KeyError`), and so are
+  `python -m interscale.preprocess`, `add_graphs` and `docs/preprocessing-spec.md`; `build_graph_datasets`
+  also leaves `obsp[f"{key}_distances"]` in the AnnData.
 - `get_model_output` builds its graphs with geome's `GraphDataset` (`interscale.data.inference_graphs`)
   and writes outputs back by row position. Breaking: it no longer renames the AnnData's `obs_names` to
   `"1".."N"`. Cells with no sample-key value get NaN outputs.

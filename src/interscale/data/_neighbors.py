@@ -22,10 +22,15 @@ def spatial_graph(
     is then ignored), else the ``n_neighs`` nearest. ``kwargs`` (``library_key``, ``copy``, ``percentile``,
     ...) go to squidpy.
     """
-    if coord_type not in (None, "generic"):
-        raise ValueError(f"coord_type={coord_type!r}: only generic coordinates are supported.")
+    check_coord_type(coord_type)
     if delaunay:
         return sq.gr.spatial_neighbors_delaunay(adata, radius=radius, **kwargs)
     if radius is not None:
         return sq.gr.spatial_neighbors_radius(adata, radius=radius, **kwargs)
     return sq.gr.spatial_neighbors_knn(adata, n_neighs=n_neighs, **kwargs)
+
+
+def check_coord_type(coord_type: str | None) -> None:
+    """Raise unless ``coord_type`` is generic: the only coordinates InterScale builds graphs on."""
+    if coord_type not in (None, "generic"):
+        raise ValueError(f"coord_type={coord_type!r}: only generic coordinates are supported.")

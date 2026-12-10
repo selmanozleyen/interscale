@@ -10,6 +10,7 @@ from interscale.data import (
     _build,
     build_graph_datasets,
     load_graph_datasets,
+    load_training_adata,
     open_graph_stores,
     write_graph_stores,
 )
@@ -81,7 +82,7 @@ def test_with_a_graph_store_training_only_opens_it(make_cfg, make_spatial_adata,
     epochs = ["optim.n_epochs", 2, "optim.min_epochs", 2, "optim.lr_warmup", 1, "optim.accelerator", "cpu"]
     store = write_graph_stores(make_spatial_adata(), make_cfg(task="regression"), tmp_path)
     cfg = make_cfg(task="regression", extra=["dataset.graph_store", str(store), *epochs])
-    monkeypatch.setattr(_build, "load_training_adata", lambda cfg: pytest.fail("read the AnnData"))
+    monkeypatch.setattr(_build, "Plan", lambda *a, **k: pytest.fail("ran a preprocessing plan"))
 
     datasets = load_graph_datasets(cfg)
 
@@ -90,53 +91,78 @@ def test_with_a_graph_store_training_only_opens_it(make_cfg, make_spatial_adata,
     assert model.is_trained_
 
 
-def test_without_a_graph_store_the_h5ad_is_prepared_in_memory(make_cfg, make_spatial_adata, tmp_path):
-    """The h5ad is read and its cells with no expression are dropped before the graphs are built."""
-    adata = make_spatial_adata()
-    adata.X[0] = 0
-    adata.write_h5ad(tmp_path / "in.h5ad")
-
-    datasets = load_graph_datasets(make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad")]))
-
-    assert sum(d[i].num_nodes for d in datasets for i in range(len(d))) == adata.n_obs - 1
+def _with_an_empty_cell(make_spatial_adata):
+    """A sparse AnnData whose first cell has only explicit zeros, and the Ann2Data graphs of it without that cell."""
+    adata = make_spatial_adata(sparse=True)
+    adata.X[0] = 0  # explicit zeros: stored, yet no expression
+    return adata, adata[1:].copy()
 
 
 @pytest.mark.parametrize("suffix", [".h5ad", ".zarr"])
-def test_above_the_memory_limit_the_cells_are_sorted_into_spill_path(make_cfg, make_spatial_adata, tmp_path, suffix):
-    """The same graphs as in memory, read from stores in ``spill_path``; from a zarr source X stays backed."""
-    adata = make_spatial_adata(sparse=True)
-    adata.X[0] = 0
+@pytest.mark.parametrize("spill", [False, True], ids=["memory", "spill"])
+def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
+    make_cfg, make_spatial_adata, tmp_path, monkeypatch, suffix, spill
+):
+    """The graphs of Ann2Data on the cells with expression; spilled from zarr, X is streamed (backed)."""
+    adata, expressed = _with_an_empty_cell(make_spatial_adata)
     getattr(adata, f"write_{suffix[1:]}")(source := tmp_path / f"in{suffix}")
-    cfg = make_cfg(sample_key=("sample", "fov"), extra=["dataset.h5ad_data", str(source)])
-    spill = make_cfg(
-        sample_key=("sample", "fov"),
-        extra=[
-            "dataset.h5ad_data",
-            str(source),
-            "dataset.memory_limit",
-            0.0,
-            "dataset.spill_path",
-            str(tmp_path / "s"),
-        ],
-    )
+    extra = ["dataset.h5ad_data", str(source)]
+    if spill:
+        extra += ["dataset.memory_limit_gib", 0.0, "dataset.spill_path", str(tmp_path / "s")]
+    cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
+    calls = []
+    write = _build.write_graph_stores
+    monkeypatch.setattr(_build, "write_graph_stores", lambda *a, **k: calls.append(k) or write(*a, **k))
 
-    stored = load_graph_datasets(spill)
+    datasets = load_graph_datasets(cfg)
 
-    assert sorted(p.name for p in (tmp_path / "s").iterdir()) == ["fov.zarr", "sample.zarr"]
-    for got, expected in zip(stored, load_graph_datasets(cfg), strict=True):
-        assert len(got) == len(expected)
-        for a, b in zip(got.datasets, expected.datasets, strict=True):
-            for i in range(len(b)):
-                for key in KEYS:
-                    assert (key in a[i]) == (key in b[i]) and (key not in b[i] or torch.equal(a[i][key], b[i][key]))
+    _assert_same_graphs(datasets, prepare_geome_dataset(expressed, cfg)[0])
+    if spill:
+        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ())}]
+        (spilled,) = (tmp_path / "s").iterdir()
+        assert sorted(p.name for p in spilled.iterdir()) == ["complete", "fov.zarr", "sample.zarr"]
+        load_graph_datasets(cfg)
+        assert len(calls) == 1  # the same source and graph settings reuse the stores
 
 
 def test_above_the_memory_limit_without_spill_path_it_warns_and_loads(make_cfg, make_spatial_adata, tmp_path):
     make_spatial_adata().write_h5ad(tmp_path / "in.h5ad")
-    cfg = make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad"), "dataset.memory_limit", 0.0])
-    with pytest.warns(UserWarning, match=r"Raise dataset.memory_limit .* or set dataset.spill_path"):
+    cfg = make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad"), "dataset.memory_limit_gib", 0.0])
+    with pytest.warns(UserWarning, match=r"> dataset.memory_limit_gib; set dataset.spill_path"):
         datasets = load_graph_datasets(cfg)
     assert len(datasets[0]) > 0
+
+
+def test_graphs_can_be_rebuilt_on_the_same_anndata(make_cfg, make_spatial_adata):
+    adata, cfg = make_spatial_adata(), make_cfg(sample_key=("sample", "fov"))
+    first = build_graph_datasets(adata, cfg)
+    _assert_same_graphs(build_graph_datasets(adata, cfg), [[d[i] for i in range(len(d))] for d in first])
+
+
+def test_write_graph_stores_leaves_its_anndata_unchanged(make_cfg, make_spatial_adata, tmp_path):
+    adata = make_spatial_adata()
+    write_graph_stores(adata, make_cfg(sample_key=("sample", "fov")), tmp_path)
+    assert list(adata.obsp) == [] and list(adata.obs.columns) == list(make_spatial_adata().obs.columns)
+
+
+def test_load_training_adata_drops_cells_with_no_expression(make_cfg, make_spatial_adata, tmp_path):
+    adata, expressed = _with_an_empty_cell(make_spatial_adata)
+    adata.write_h5ad(tmp_path / "in.h5ad")
+    loaded = load_training_adata(make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad")]))
+    assert list(loaded.obs_names) == list(expressed.obs_names)
+
+
+def test_only_generic_coordinates_are_supported(make_cfg, make_spatial_adata):
+    cfg = make_cfg(extra=["dataset.spatial_neigbors_kwargs.coord_type", "grid"])
+    with pytest.raises(ValueError, match="only generic coordinates"):
+        build_graph_datasets(make_spatial_adata(), cfg)
+
+
+def test_remove_zero_expression_cells_is_deprecated(make_spatial_adata):
+    from interscale.tl import remove_zero_expression_cells
+
+    with pytest.warns(FutureWarning, match="add_nonzero_mask and select"):
+        remove_zero_expression_cells(make_spatial_adata())
 
 
 @pytest.mark.parametrize("present", [(), ("sample",)])
