@@ -2,8 +2,10 @@
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 import torch
 import zarr
+from annchain import PlanError
 
 from interscale.data import (
     ConcatGraphDataset,
@@ -143,7 +145,7 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
 
     _assert_same_graphs(datasets, prepare_geome_dataset(expressed, cfg)[0])
     if spill:
-        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ())}]
+        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ()), "overwrite": True}]
         (spilled,) = (tmp_path / "s").iterdir()
         assert sorted(p.name for p in spilled.iterdir()) == ["complete", "fov.zarr", "sample.zarr"]
         load_graph_datasets(cfg)
@@ -166,8 +168,19 @@ def test_graphs_can_be_rebuilt_on_the_same_anndata(make_cfg, make_spatial_adata)
 
 def test_write_graph_stores_leaves_its_anndata_unchanged(make_cfg, make_spatial_adata, tmp_path):
     adata = make_spatial_adata()
+    own = adata.obsp["spatial_connectivities"] = sp.eye(adata.n_obs, format="csr")
     write_graph_stores(adata, make_cfg(sample_key=("sample", "fov")), tmp_path)
-    assert list(adata.obsp) == [] and list(adata.obs.columns) == list(make_spatial_adata().obs.columns)
+    assert list(adata.obsp) == ["spatial_connectivities"] and adata.obsp["spatial_connectivities"] is own
+    assert list(adata.obs.columns) == list(make_spatial_adata().obs.columns)
+
+
+def test_write_graph_stores_replaces_a_store_only_with_overwrite(make_cfg, make_spatial_adata, tmp_path):
+    cfg = make_cfg()
+    write_graph_stores(make_spatial_adata(), cfg, tmp_path)
+    with pytest.raises(PlanError, match="targets are written once"):
+        write_graph_stores(make_spatial_adata(), cfg, tmp_path)
+    write_graph_stores(make_spatial_adata(), cfg, tmp_path, overwrite=True)
+    open_graph_stores(tmp_path, cfg)
 
 
 def test_load_training_adata_drops_cells_with_no_expression(make_cfg, make_spatial_adata, tmp_path):

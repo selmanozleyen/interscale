@@ -125,7 +125,8 @@ def _load_step(backed: tuple = ()) -> dict:
 
 def _neighbors(cfg: CN) -> tuple[str, dict]:
     """The squidpy step for ``cfg.dataset.spatial_neigbors_kwargs`` and its parameters, the mode picked as
-    :func:`spatial_graph` picks it: Delaunay if ``delaunay``, else radius if ``radius`` is set, else kNN."""
+    :func:`spatial_graph` picks it: Delaunay if ``delaunay``, else radius if ``radius`` is set, else kNN.
+    """
     kwargs = dict(cfg.dataset.spatial_neigbors_kwargs)
     check_coord_type(kwargs.pop("coord_type", None))
     kwargs.pop("library_key", None)  # the libraries are the graphs
@@ -137,13 +138,15 @@ def _neighbors(cfg: CN) -> tuple[str, dict]:
     return "squidpy:add_spatial_neighbors_knn", {"n_neighs": n_neighs, **kwargs}
 
 
-def _chain(cfg: CN, key: str, target: Path | None = None, *, expressed_only: bool) -> list[dict]:
+def _chain(
+    cfg: CN, key: str, target: Path | None = None, *, expressed_only: bool, overwrite: bool = False
+) -> list[dict]:
     """The annchain steps from an AnnData (``adata``) to sample key ``key``'s graphs, in memory or in ``target``.
 
     Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{key}_connectivities"]`` in memory,
     ``obsp["spatial_connectivities"]`` in a store), then the cells are sorted so each value is one contiguous run of
-    rows: in memory, or streamed into the zarr store ``target`` and read back backed. With ``expressed_only`` the cells
-    with no expression (``EXPRESSED`` false) are in no graph and left out.
+    rows: in memory, or streamed into the zarr store ``target`` (replacing one there only with ``overwrite``) and read
+    back backed. With ``expressed_only`` the cells with no expression (``EXPRESSED`` false) are in no graph and left out.
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if expressed_only else None
@@ -152,7 +155,7 @@ def _chain(cfg: CN, key: str, target: Path | None = None, *, expressed_only: boo
     neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **params}
     sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
     if target is not None:
-        sort["target"] = {"path": str(target), "overwrite": True}
+        sort["target"] = {"path": str(target), "overwrite": overwrite}
     return [
         {"step": step, "inputs": {"adata": "adata"}, **neighbors},
         {"step": "anndata:sort", **sort},
@@ -198,22 +201,39 @@ def _sorted_datasets(adata: AnnData, cfg: CN, *, expressed_only: bool) -> list:
 
 
 def write_graph_stores(
-    source: AnnData | str | os.PathLike, cfg: CN, path: str | os.PathLike, *, backed: tuple = ()
+    source: AnnData | str | os.PathLike,
+    cfg: CN,
+    path: str | os.PathLike,
+    *,
+    backed: tuple = (),
+    overwrite: bool = False,
 ) -> Path:
-    """Write one ``<sample key>.zarr`` per key into ``path`` (replacing any there), for :func:`open_graph_stores`.
+    """Write one ``<sample key>.zarr`` per key into ``path``, for :func:`open_graph_stores`. A store already there is
+    replaced only with ``overwrite``; without it the plan refuses before writing.
 
-    ``source`` is an AnnData, every cell kept and left unchanged, or a stored one (a path, read once per key), whose
+    ``source`` is an AnnData, every cell kept and left as it was, or a stored one (a path, read once per key), whose
     cells with no expression are dropped, as :func:`load_graph_datasets` drops them. ``backed`` fields of a zarr
     source are read a block of rows at a time, never whole. Each store is written by ``anndata:sort`` with a ``target``.
     """
-    path = Path(path)
-    from_path = not isinstance(source, AnnData)
-    for key in cfg.dataset.sample_key:  # each key's plan gets its own copy: every store's graphs are "spatial"
-        steps = _chain(cfg, key, path / f"{key}.zarr", expressed_only=from_path)
-        if from_path:
+    path, keys = Path(path), cfg.dataset.sample_key
+    if not isinstance(source, AnnData):
+        for key in keys:
+            steps = _chain(cfg, key, path / f"{key}.zarr", expressed_only=True, overwrite=overwrite)
             Plan({"source": InputPaths(source)}, [_load_step(backed), _NONZERO_MASK_STEP, *steps]).run()
-        else:
-            Plan({"adata": source.copy()}, steps).run()
+        return path
+    # every store's graphs are obsp["spatial_*"] of ``source``: its own are set aside while each key's are built
+    graphs = ["spatial_connectivities", "spatial_distances"]
+    saved = {k: source.obsp.pop(k) for k in graphs if k in source.obsp}
+    try:
+        for key in keys:
+            for k in graphs:
+                source.obsp.pop(k, None)
+            steps = _chain(cfg, key, path / f"{key}.zarr", expressed_only=False, overwrite=overwrite)
+            Plan({"adata": source}, steps).run()
+    finally:
+        for k in graphs:
+            source.obsp.pop(k, None)
+        source.obsp.update(saved)
     return path
 
 
@@ -302,7 +322,7 @@ def load_graph_datasets(cfg: CN) -> list:
             if not (spill / "complete").exists():
                 backed = tuple(dict.fromkeys([_X_FIELD, _x_field(cfg)])) if Path(source).is_dir() else ()
                 print(f"{source} needs {need / 2**30:.1f} GiB in memory: sorting it into graph stores in {spill}")
-                write_graph_stores(source, cfg, spill, backed=backed)
+                write_graph_stores(source, cfg, spill, backed=backed, overwrite=True)  # redo a write that stopped
                 (spill / "complete").touch()
             return open_graph_stores(spill, cfg)
         warnings.warn(
