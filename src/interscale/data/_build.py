@@ -9,11 +9,12 @@ steps of annchain-anndata (drop cells with no expression, neighbours, sort each 
   on a given AnnData.
 - **Graph stores**: :func:`write_graph_stores` streams each key's sorted cells into ``<key>.zarr``
   (``anndata:sort`` with a ``target``); :func:`open_graph_stores` opens them, from ``cfg.dataset.graph_store``, or from
-  ``cfg.dataset.spill_path`` when preparing the data in memory would take more than ``cfg.dataset.memory_limit_gib``.
+  ``cfg.dataset.spill_path`` when preparing the data in memory would take more than ``cfg.dataset.budget_before_spill``.
 """
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
@@ -105,6 +106,17 @@ class ConcatGraphDataset(ConcatDataset):
     def label_counts(self, level: str = "node") -> np.ndarray:
         return sum(d.label_counts(level) for d in self.datasets)
 
+    def __getitems__(self, indices: list[int]) -> list:
+        """A batch, each key's graphs read with one call to its dataset (what a DataLoader asks for)."""
+        out, per_key = [None] * len(indices), {}
+        for k, i in enumerate(indices):
+            d = bisect.bisect_right(self.cumulative_sizes, i)
+            per_key.setdefault(d, []).append((k, i - (self.cumulative_sizes[d - 1] if d > 0 else 0)))
+        for d, items in per_key.items():
+            for (k, _), graph in zip(items, self.datasets[d].__getitems__([i for _, i in items]), strict=True):
+                out[k] = graph
+        return out
+
 
 def _load_step(backed: tuple = ()) -> dict:
     """Read ``source``, every field; ``backed`` ones stay on disk."""
@@ -149,15 +161,12 @@ def load_training_adata(cfg: CN) -> AnnData:
     adata = sc.read_h5ad(cfg.dataset.h5ad_data)
     add_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
     adata = select(adata, mask=["obs", EXPRESSED])
-    print(adata)
     if cfg.dataset.segmentation_robustness is not None:
-        # Imported only when needed: importing interscale.pp currently fails, because its
-        # __init__ imports modules (background, donor_scale) that are not in the repository.
         from interscale.pp.segmentation_noise import apply_segmentation_noise
 
         node_fraction, overflow_fraction = cfg.dataset.segmentation_robustness
         print(f"Applying segmentation noise: node fraction {node_fraction}, overflow fraction {overflow_fraction}")
-        spatial_graph(adata, **cfg.dataset.spatial_neigbors_kwargs)
+        spatial_graph(adata, **_neighbors_kwargs(cfg))
         adata = apply_segmentation_noise(adata, node_fraction, overflow_fraction)
     return adata
 
@@ -204,8 +213,11 @@ def write_graph_stores(
 def _spill_dir(cfg: CN) -> Path:
     """Where ``cfg``'s stores spill: a directory of ``spill_path`` named by the source and what shapes the graphs."""
     source = Path(cfg.dataset.h5ad_data).resolve()
-    stat = source.stat()
-    graphs = [str(source), stat.st_size, stat.st_mtime_ns, cfg.dataset.split_key, list(cfg.dataset.sample_key)]
+    # a zarr store's chunks change in place without touching the directory, so take the newest file under it
+    files = [source] if source.is_file() else [p for p in source.rglob("*") if p.is_file()]
+    stamp = [(f.stat().st_size, f.stat().st_mtime_ns) for f in files]
+    graphs = [str(source), sum(s for s, _ in stamp), max(m for _, m in stamp), cfg.dataset.split_key,
+              list(cfg.dataset.sample_key)]  # fmt: skip
     digest = hashlib.sha1(json.dumps([*graphs, _neighbors(cfg)], default=str).encode()).hexdigest()[:12]
     return Path(cfg.dataset.spill_path) / f"{source.stem}-{digest}"
 
@@ -263,7 +275,7 @@ def load_graph_datasets(cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of a run.
 
     From the stores in ``cfg.dataset.graph_store`` if set. Else ``cfg.dataset.h5ad_data`` is prepared in memory,
-    unless that takes more than ``cfg.dataset.memory_limit_gib`` (the data, and a sorted copy per sample key): then
+    unless that takes more than ``cfg.dataset.budget_before_spill`` (the data, and a sorted copy per sample key): then
     it is sorted into stores under ``cfg.dataset.spill_path`` (:func:`write_graph_stores`; reused while the source
     and the graph settings are unchanged) and training reads them, or, with no ``spill_path``, it is loaded anyway,
     with a warning. From a zarr source X and the features are streamed into the stores; an ``.h5ad`` is read whole.
@@ -275,7 +287,7 @@ def load_graph_datasets(cfg: CN) -> list:
         return open_graph_stores(cfg.dataset.graph_store, cfg)
     if cfg.dataset.segmentation_robustness is not None:
         return build_graph_datasets(load_training_adata(cfg), cfg)
-    source, limit = cfg.dataset.h5ad_data, cfg.dataset.memory_limit_gib
+    source, limit = cfg.dataset.h5ad_data, cfg.dataset.budget_before_spill
     keys = cfg.dataset.sample_key
     if (need := memory_size(source) * (1 + len(keys))) > limit * 2**30:
         if cfg.dataset.spill_path is not None:
@@ -287,7 +299,7 @@ def load_graph_datasets(cfg: CN) -> list:
                 (spill / "complete").touch()
             return open_graph_stores(spill, cfg)
         warnings.warn(
-            f"{source} needs {need / 2**30:.1f} GiB > dataset.memory_limit_gib; set dataset.spill_path to train from "
+            f"{source} needs {need / 2**30:.1f} GiB > dataset.budget_before_spill; set dataset.spill_path to train from "
             "stores.",
             UserWarning,
             stacklevel=2,
