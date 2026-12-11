@@ -210,3 +210,21 @@ def test_segmentation_noise_needs_the_in_memory_path(make_cfg, tmp_path):
     cfg = make_cfg(extra=["dataset.graph_store", str(tmp_path), "dataset.segmentation_robustness", [0.1, 0.5]])
     with pytest.raises(ValueError, match="in-memory path"):
         load_graph_datasets(cfg)
+
+
+@pytest.mark.parametrize(
+    ("extra", "step", "params"),
+    [
+        ([], "squidpy:add_spatial_neighbors_radius", {"radius": 50}),
+        (["dataset.spatial_neigbors_kwargs.radius", None], "squidpy:add_spatial_neighbors_knn", {"n_neighs": 6}),
+    ],
+)
+def test_neighbors_step_follows_the_config(make_cfg, extra, step, params):
+    assert _build._neighbors(make_cfg(extra=extra)) == (step, params)
+
+
+def test_delaunay_picks_the_delaunay_step(make_cfg):
+    cfg = make_cfg()
+    cfg.defrost()
+    cfg.dataset.spatial_neigbors_kwargs.delaunay = True
+    assert _build._neighbors(cfg) == ("squidpy:add_spatial_neighbors_delaunay", {"radius": 50})

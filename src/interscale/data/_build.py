@@ -123,12 +123,18 @@ def _load_step(backed: tuple = ()) -> dict:
     return {"step": "anndata:load", "inputs": {"source": "source"}, "backed": [list(f) for f in backed]}
 
 
-def _neighbors(cfg: CN) -> dict:
-    """``cfg.dataset.spatial_neigbors_kwargs`` (radius, n_neighs) as ``squidpy:add_spatial_neighbors`` parameters."""
+def _neighbors(cfg: CN) -> tuple[str, dict]:
+    """The squidpy step for ``cfg.dataset.spatial_neigbors_kwargs`` and its parameters, the mode picked as
+    :func:`spatial_graph` picks it: Delaunay if ``delaunay``, else radius if ``radius`` is set, else kNN."""
     kwargs = dict(cfg.dataset.spatial_neigbors_kwargs)
     check_coord_type(kwargs.pop("coord_type", None))
     kwargs.pop("library_key", None)  # the libraries are the graphs
-    return kwargs
+    delaunay, radius, n_neighs = kwargs.pop("delaunay", False), kwargs.pop("radius", None), kwargs.pop("n_neighs", 6)
+    if delaunay:
+        return "squidpy:add_spatial_neighbors_delaunay", {"radius": radius, **kwargs}
+    if radius is not None:
+        return "squidpy:add_spatial_neighbors_radius", {"radius": radius, **kwargs}
+    return "squidpy:add_spatial_neighbors_knn", {"n_neighs": n_neighs, **kwargs}
 
 
 def _chain(cfg: CN, key: str, target: Path | None = None, *, expressed_only: bool) -> list[dict]:
@@ -142,12 +148,13 @@ def _chain(cfg: CN, key: str, target: Path | None = None, *, expressed_only: boo
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if expressed_only else None
     graph = key if target is None else "spatial"  # a store holds one key: obsp["spatial_connectivities"]
-    neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **_neighbors(cfg)}
+    step, params = _neighbors(cfg)
+    neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **params}
     sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
     if target is not None:
         sort["target"] = {"path": str(target), "overwrite": True}
     return [
-        {"step": "squidpy:add_spatial_neighbors", "inputs": {"adata": "adata"}, **neighbors},
+        {"step": step, "inputs": {"adata": "adata"}, **neighbors},
         {"step": "anndata:sort", **sort},
     ]
 
