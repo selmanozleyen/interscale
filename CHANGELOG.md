@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning][].
   chain of annchain-anndata steps per sample key: drop cells with no expression, build each graph's neighbours,
   sort each graph into one run of rows. Without `dataset.graph_store`, InterScale reads `dataset.h5ad_data` and
   runs the chain in memory; above `dataset.budget_before_spill` (a size pint parses, default `"16 GiB"`) it writes stores under
-  `dataset.spill_path` (reused while the source and graph settings are unchanged) and trains from them, or warns.
+  `dataset.spill_path` (or reads the stores already there) and trains from them, or warns.
   With `dataset.graph_store` set to a directory of zarr stores, one `<sample key>.zarr` per key
   (`interscale.data.write_graph_stores`, through `anndata:sort` with a `target`), training only opens them. Graphs are
   geome `GraphDataset`s in both cases. Breaking: anndata >= 0.14; `dataset.graph_store_dir` and

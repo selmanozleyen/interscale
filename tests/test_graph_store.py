@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 import torch
-import zarr
 from annchain import PlanError
 from annchain_anndata import memory_size
 
@@ -89,14 +88,6 @@ def test_a_batch_from_several_sample_keys_reads_each_key_once(make_cfg, make_spa
         assert torch.equal(graph.x, want.x) and torch.equal(graph.edge_index, want.edge_index)
 
 
-def test_a_zarr_source_edited_in_place_spills_again(make_cfg, make_spatial_adata, tmp_path):
-    make_spatial_adata().write_zarr(source := tmp_path / "in.zarr")
-    cfg = make_cfg(extra=["dataset.h5ad_data", str(source), "dataset.spill_path", str(tmp_path / "s")])
-    before = _build._spill_dir(cfg)
-    zarr.open_group(source, mode="r+")["X"][0, 0] = 99.0
-    assert _build._spill_dir(cfg) != before
-
-
 def test_a_split_missing_a_class_keeps_the_full_one_hot_width(make_cfg, make_spatial_adata):
     adata = make_spatial_adata()
     in_val = (adata.obs["split"] == "val").to_numpy()
@@ -148,11 +139,10 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
 
     _assert_same_graphs(datasets, prepare_geome_dataset(expressed, cfg)[0])
     if spill:
-        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ()), "overwrite": True}]
-        (spilled,) = (tmp_path / "s").iterdir()
-        assert sorted(p.name for p in spilled.iterdir()) == ["complete", "fov.zarr", "sample.zarr"]
+        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ())}]
+        assert sorted(p.name for p in (tmp_path / "s").iterdir()) == ["fov.zarr", "sample.zarr"]
         load_graph_datasets(cfg)
-        assert len(calls) == 1  # the same source and graph settings reuse the stores
+        assert len(calls) == 1  # the stores already there are read
 
 
 def test_above_the_budget_without_spill_path_it_warns_and_loads(make_cfg, make_spatial_adata, tmp_path):
@@ -161,6 +151,16 @@ def test_above_the_budget_without_spill_path_it_warns_and_loads(make_cfg, make_s
     with pytest.warns(UserWarning, match=r"> dataset.budget_before_spill; set dataset.spill_path"):
         datasets = load_graph_datasets(cfg)
     assert len(datasets[0]) > 0
+
+
+def test_a_broken_store_in_spill_path_says_to_delete_it(make_cfg, make_spatial_adata, tmp_path):
+    make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
+    (tmp_path / "s" / "sample.zarr").mkdir(parents=True)
+    cfg = make_cfg(extra=["dataset.h5ad_data", str(source), "dataset.budget_before_spill", "0 B",
+                          "dataset.spill_path", str(tmp_path / "s")])  # fmt: skip
+    with pytest.raises(Exception) as e:
+        load_graph_datasets(cfg)
+    assert f"Delete {tmp_path / 's'}" in "".join(e.value.__notes__)
 
 
 @pytest.mark.parametrize(("factor", "spills"), [(0.99, True), (1.01, False)])

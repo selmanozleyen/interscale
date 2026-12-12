@@ -15,8 +15,6 @@ steps of annchain-anndata (drop cells with no expression, neighbours, sort each 
 from __future__ import annotations
 
 import bisect
-import hashlib
-import json
 import os
 import warnings
 from pathlib import Path
@@ -235,18 +233,6 @@ def write_graph_stores(
     return path
 
 
-def _spill_dir(cfg: CN) -> Path:
-    """Where ``cfg``'s stores spill: a directory of ``spill_path`` named by the source and what shapes the graphs."""
-    source = Path(cfg.dataset.h5ad_data).resolve()
-    # a zarr store's chunks change in place without touching the directory, so take the newest file under it
-    files = [source] if source.is_file() else [p for p in source.rglob("*") if p.is_file()]
-    stamp = [(f.stat().st_size, f.stat().st_mtime_ns) for f in files]
-    graphs = [str(source), sum(s for s, _ in stamp), max(m for _, m in stamp), cfg.dataset.split_key,
-              list(cfg.dataset.sample_key)]  # fmt: skip
-    digest = hashlib.sha1(json.dumps([*graphs, _neighbors(cfg)], default=str).encode()).hexdigest()[:12]
-    return Path(cfg.dataset.spill_path) / f"{source.stem}-{digest}"
-
-
 def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
     """``(rows, graph)`` for every value of the first sample key, for ``get_model_output``.
 
@@ -287,8 +273,8 @@ def load_graph_datasets(cfg: CN) -> list:
 
     From the stores in ``cfg.dataset.graph_store`` if set. Else ``cfg.dataset.h5ad_data`` is prepared in memory,
     unless that takes more than ``cfg.dataset.budget_before_spill`` (a size such as ``"16 GiB"``; the data, and a sorted copy per sample key): then
-    it is sorted into stores under ``cfg.dataset.spill_path`` (:func:`write_graph_stores`; reused while the source
-    and the graph settings are unchanged) and training reads them, or, with no ``spill_path``, it is loaded anyway,
+    it is sorted into stores in ``cfg.dataset.spill_path`` (:func:`write_graph_stores`) and training reads them; stores
+    already there are read as they are, whatever source or settings wrote them, or, with no ``spill_path``, it is loaded anyway,
     with a warning. From a zarr source X and the features are streamed into the stores; an ``.h5ad`` is read whole.
     """
     if cfg.dataset.graph_store is not None:
@@ -302,13 +288,18 @@ def load_graph_datasets(cfg: CN) -> list:
     keys = cfg.dataset.sample_key
     if (need := memory_size(source) * (1 + len(keys))) > limit:
         if cfg.dataset.spill_path is not None:
-            spill = _spill_dir(cfg)
-            if not (spill / "complete").exists():
+            spill = Path(cfg.dataset.spill_path)
+            if any(not (spill / f"{key}.zarr").exists() for key in keys):
                 backed = tuple(dict.fromkeys([_X_FIELD, _x_field(cfg)])) if Path(source).is_dir() else ()
                 print(f"{source} needs {need / 2**30:.1f} GiB in memory: sorting it into graph stores in {spill}")
-                write_graph_stores(source, cfg, spill, backed=backed, overwrite=True)  # redo a write that stopped
-                (spill / "complete").touch()
-            return open_graph_stores(spill, cfg)
+                write_graph_stores(source, cfg, spill, backed=backed)
+            else:
+                print(f"Reading the graph stores in {spill}, not {source}")
+            try:
+                return open_graph_stores(spill, cfg)
+            except Exception as e:
+                e.add_note(f"Delete {spill} to write the graph stores from {source} again.")
+                raise
         warnings.warn(
             f"{source} needs {need / 2**30:.1f} GiB > dataset.budget_before_spill; set dataset.spill_path to train from "
             "stores.",
