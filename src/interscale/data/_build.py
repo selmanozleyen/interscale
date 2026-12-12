@@ -51,8 +51,12 @@ def _fields(cfg: CN) -> tuple:
     return x, {"embeddings": A.obsm[cfg.model.global_component.get("latent_obsm_key")]}
 
 
-def _datasets(sources: dict, cfg: CN, edges: dict[str, str]) -> list:
-    """``[train, val(, test)]``: per split, the graphs of every sample key (``sources[key]``: AnnData or store)."""
+def _datasets(sources: dict[str, AnnData], cfg: CN, edges: dict[str, str] | None = None) -> list:
+    """``[train, val(, test)]``: per split, the graphs of every sample key's sorted AnnData (in memory or backed), with
+    ``edges[key]``, by default ``obsp["spatial_connectivities"]``.
+    """
+    if edges is None:
+        edges = dict.fromkeys(sources, f"{STORE_KEY}_connectivities")
     x, extra = _fields(cfg)
     split_key = cfg.dataset.split_key
     label = cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
@@ -124,7 +128,13 @@ def _add_spatial_neighbors(adata: AnnData, cfg: CN, *, key: str = STORE_KEY, lib
 
 
 def _chain(
-    cfg: CN, key: str, target: Path | None = None, *, expressed_only: bool, overwrite: bool = False
+    cfg: CN,
+    key: str,
+    target: Path | None = None,
+    *,
+    expressed_only: bool,
+    graph: str = STORE_KEY,
+    overwrite: bool = False,
 ) -> list[dict]:
     """The annchain steps from an AnnData (``adata``) to sample key ``key``'s graphs, in memory or in ``target``.
 
@@ -135,7 +145,6 @@ def _chain(
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if expressed_only else None
-    graph = key if target is None else STORE_KEY  # a store holds one key's graphs
     step, params = _neighbors(cfg)
     neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **params}
     sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
@@ -177,22 +186,37 @@ def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
     for key in keys:
         for kind in ("connectivities", "distances"):  # annchain refuses to overwrite; rebuilding replaces them
             adata.obsp.pop(f"{key}_{kind}", None)
-        sources[key] = Plan({"adata": adata}, _chain(cfg, key, expressed_only=False)).run()["sorted"]
+        sources[key] = Plan({"adata": adata}, _chain(cfg, key, expressed_only=False, graph=key)).run()["sorted"]
     return _datasets(sources, cfg, {key: f"{key}_connectivities" for key in keys})
 
 
-def _sort_stored(
-    source: str | os.PathLike, cfg: CN, key: str, target: Path | None = None, *, backed: tuple = (), **kw
-) -> AnnData:
-    """Sample key ``key``'s cells of a stored AnnData, those with no expression dropped, sorted (:func:`_chain`) in
-    memory or into the store ``target``. ``backed`` fields are read a block of rows at a time, never whole.
+def _prepare(source: str | os.PathLike, cfg: CN, key: str, target: Path | None = None, **kw) -> AnnData:
+    """Chain 1, preparing: sample key ``key``'s graphs from a stored AnnData. Load it, mark the cells with
+    expression, then :func:`_chain` (neighbours, sort, the cells with no expression dropped): in memory, or into the
+    store ``target``, read back backed. Into a store, a zarr source's features are streamed a block of rows at a time.
     """
+    streamed = target is not None and Path(source).is_dir()
+    backed = [list(f) for f in dict.fromkeys([_X_FIELD, _x_field(cfg)])] if streamed else []
     steps = [
-        {"step": "anndata:load", "inputs": {"source": "source"}, "backed": [list(f) for f in backed]},
+        {"step": "anndata:load", "inputs": {"source": "source"}, "backed": backed},
         {"step": "anndata:add_mask", "inputs": {"adata": "adata"}, "use": _X_FIELD, "out": ["obs", EXPRESSED]},
         *_chain(cfg, key, target, expressed_only=True, **kw),
     ]
     return Plan({"source": InputPaths(source)}, steps).run()["sorted"]
+
+
+def _open(store: Path, cfg: CN) -> AnnData:
+    """Chain 2, opening: a graph store as :func:`_prepare` returns it, obs in memory and the arrays the graphs read
+    backed. Nothing is checked against the data or settings it came from.
+    """
+    x, extra = _fields(cfg)
+    arrays = [A.to_json(x), ["obsp", f"{STORE_KEY}_connectivities"], *(A.to_json(ref) for ref in extra.values())]
+    load = {"step": "anndata:load", "inputs": {"source": "source"}, "fields": [["obs"], *arrays], "backed": arrays}
+    try:
+        return Plan({"source": InputPaths(store)}, [load]).run()["adata"]
+    except Exception as e:
+        e.add_note(f"Delete {store} to write it again.")
+        raise
 
 
 def write_graph_stores(
@@ -200,20 +224,19 @@ def write_graph_stores(
     cfg: CN,
     path: str | os.PathLike,
     *,
-    backed: tuple = (),
     overwrite: bool = False,
 ) -> Path:
     """Write one ``<sample key>.zarr`` per key into ``path``, for :func:`open_graph_stores`. A store already there is
     replaced only with ``overwrite``; without it the plan refuses before writing.
 
     ``source`` is an AnnData, every cell kept and left as it was, or a stored one (a path, read once per key), whose
-    cells with no expression are dropped, as :func:`load_graph_datasets` drops them. ``backed`` fields of a zarr
-    source are read a block of rows at a time, never whole. Each store is written by ``anndata:sort`` with a ``target``.
+    cells with no expression are dropped, as :func:`load_graph_datasets` drops them (:func:`_prepare`). Each store is
+    written by ``anndata:sort`` with a ``target``.
     """
     path, keys = Path(path), cfg.dataset.sample_key
     if not isinstance(source, AnnData):
         for key in keys:
-            _sort_stored(source, cfg, key, path / f"{key}.zarr", backed=backed, overwrite=overwrite)
+            _prepare(source, cfg, key, path / f"{key}.zarr", overwrite=overwrite)
         return path
     # every store's graphs are STORE_KEY's of ``source``: its own are set aside while each key's are built
     graphs = [f"{STORE_KEY}_connectivities", f"{STORE_KEY}_distances"]
@@ -259,22 +282,22 @@ def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
     graphs in ``obsp["spatial_connectivities"]`` (:func:`write_graph_stores`). geome raises if a store is not
     ordered or lacks the graphs.
     """
-    path = Path(path)
-    sources = {key: path / f"{key}.zarr" for key in cfg.dataset.sample_key}
-    if missing := [str(p) for p in sources.values() if not p.exists()]:
+    path, keys = Path(path), cfg.dataset.sample_key
+    if missing := [str(path / f"{key}.zarr") for key in keys if not (path / f"{key}.zarr").exists()]:
         raise FileNotFoundError(f"no graph store {missing}: write_graph_stores writes one per sample key.")
-    return _datasets(sources, cfg, dict.fromkeys(sources, f"{STORE_KEY}_connectivities"))
+    return _datasets({key: _open(path / f"{key}.zarr", cfg) for key in keys}, cfg)
 
 
 def load_graph_datasets(cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of a run.
 
-    From the stores in ``cfg.dataset.graph_store`` if set. Else, per sample key, ``cfg.dataset.h5ad_data`` is read,
-    its cells with no expression dropped, and sorted (:func:`_sort_stored`): in memory, or, if that takes more than
-    ``cfg.dataset.budget_before_spill`` (a size such as ``"16 GiB"``; the data and a sorted copy per sample key), into
-    ``<key>.zarr`` in ``cfg.dataset.spill_path``, a store already there being read as it is. With no ``spill_path``
-    it is sorted in memory anyway, with a warning. From a zarr source X and the features are streamed into the
-    stores; an ``.h5ad`` is read whole.
+    From the stores in ``cfg.dataset.graph_store`` if set. Else per sample key one of two chains runs on
+    ``cfg.dataset.h5ad_data`` and its AnnData, in memory or backed, is wrapped as graphs (:func:`_datasets`):
+
+    - :func:`_prepare` sorts it in memory, or, if that would take more than ``cfg.dataset.budget_before_spill`` (a
+      size such as ``"16 GiB"``: the data and a sorted copy per sample key), into ``<key>.zarr`` in
+      ``cfg.dataset.spill_path`` (with no ``spill_path``, in memory anyway, with a warning);
+    - :func:`_open` reads a ``<key>.zarr`` already in ``spill_path`` as it is.
     """
     if cfg.dataset.graph_store is not None:
         if cfg.dataset.segmentation_robustness is not None:
@@ -283,31 +306,19 @@ def load_graph_datasets(cfg: CN) -> list:
         return open_graph_stores(cfg.dataset.graph_store, cfg)
     if cfg.dataset.segmentation_robustness is not None:
         return build_graph_datasets(load_training_adata(cfg), cfg)
-    source, keys = cfg.dataset.h5ad_data, cfg.dataset.sample_key
-    spill = None
+    source, keys, spill = cfg.dataset.h5ad_data, cfg.dataset.sample_key, None
     if (need := memory_size(source) * (1 + len(keys))) > pint.Quantity(cfg.dataset.budget_before_spill).to("B").m:
         if cfg.dataset.spill_path is None:
-            warnings.warn(
-                f"{source} needs {need / 2**30:.1f} GiB > dataset.budget_before_spill; set dataset.spill_path to "
-                "train from stores.",
-                UserWarning,
-                stacklevel=2,
-            )
+            msg = f"{source} needs {need / 2**30:.1f} GiB > dataset.budget_before_spill; set dataset.spill_path"
+            warnings.warn(f"{msg} to train from stores.", UserWarning, stacklevel=2)
         else:
             spill = Path(cfg.dataset.spill_path)
             print(f"{source} needs {need / 2**30:.1f} GiB in memory: graph stores in {spill}")
-    backed = tuple(dict.fromkeys([_X_FIELD, _x_field(cfg)])) if spill is not None and Path(source).is_dir() else ()
-    sources, edges = {}, {}
+    sources = {}
     for key in keys:
-        if spill is None:
-            sources[key], edges[key] = _sort_stored(source, cfg, key), f"{key}_connectivities"
-            continue
-        if not (target := spill / f"{key}.zarr").exists():
-            _sort_stored(source, cfg, key, target, backed=backed)
-        sources[key], edges[key] = target, f"{STORE_KEY}_connectivities"
-    try:
-        return _datasets(sources, cfg, edges)
-    except Exception as e:
-        if spill is not None:
-            e.add_note(f"Delete {spill} to write the graph stores from {source} again.")
-        raise
+        store = None if spill is None else spill / f"{key}.zarr"
+        if store is not None and store.exists():
+            sources[key] = _open(store, cfg)
+        else:
+            sources[key] = _prepare(source, cfg, key, store)
+    return _datasets(sources, cfg)

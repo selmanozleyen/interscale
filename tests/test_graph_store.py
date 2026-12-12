@@ -103,10 +103,12 @@ def test_with_a_graph_store_training_only_opens_it(make_cfg, make_spatial_adata,
     epochs = ["optim.n_epochs", 2, "optim.min_epochs", 2, "optim.lr_warmup", 1, "optim.accelerator", "cpu"]
     store = write_graph_stores(make_spatial_adata(), make_cfg(task="regression"), tmp_path)
     cfg = make_cfg(task="regression", extra=["dataset.graph_store", str(store), *epochs])
-    monkeypatch.setattr(_build, "Plan", lambda *a, **k: pytest.fail("ran a preprocessing plan"))
+    steps, plan = [], _build.Plan
+    monkeypatch.setattr(_build, "Plan", lambda inputs, s: steps.extend(x["step"] for x in s) or plan(inputs, s))
 
     datasets = load_graph_datasets(cfg)
 
+    assert steps == ["anndata:load"]  # the one store opened, nothing prepared
     model = LocalModel(datasets[0], cfg)
     model.train(max_epochs=2, datamodule=GraphDataModule.from_cfg(datasets, cfg), enable_progress_bar=False)
     assert model.is_trained_
@@ -131,18 +133,18 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
     if spill:
         extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
     cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
-    calls = []
-    sort = _build._sort_stored
-    monkeypatch.setattr(_build, "_sort_stored", lambda *a, **k: calls.append(k) or sort(*a, **k))
+    loads, plan = [], _build.Plan
+    monkeypatch.setattr(_build, "Plan", lambda i, steps: loads.append(steps[0]) or plan(i, steps))
 
     datasets = load_graph_datasets(cfg)
 
     _assert_same_graphs(datasets, prepare_geome_dataset(expressed, cfg)[0])
+    streamed = [["layers", None]] if spill and suffix == ".zarr" else []
+    assert [load["backed"] for load in loads] == [streamed] * 2  # one chain per sample key
     if spill:
-        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ())}] * 2  # one per sample key
         assert sorted(p.name for p in (tmp_path / "s").iterdir()) == ["fov.zarr", "sample.zarr"]
         load_graph_datasets(cfg)
-        assert len(calls) == 2  # the stores already there are read
+        assert ["fields" in load for load in loads[2:]] == [True] * 2  # the stores already there are opened
 
 
 def test_above_the_budget_without_spill_path_it_warns_and_loads(make_cfg, make_spatial_adata, tmp_path):
