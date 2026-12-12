@@ -138,10 +138,9 @@ def _chain(
 ) -> list[dict]:
     """The annchain steps from an AnnData (``adata``) to sample key ``key``'s graphs, in memory or in ``target``.
 
-    Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{key}_connectivities"]`` in memory,
-    ``obsp["spatial_connectivities"]`` in a store), then the cells are sorted so each value is one contiguous run of
-    rows: in memory, or streamed into the zarr store ``target`` (replacing one there only with ``overwrite``) and read
-    back backed. With ``expressed_only`` the cells with no expression (``EXPRESSED`` false) are in no graph and left out.
+    Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{graph}_connectivities"]``), then the cells
+    are sorted so each value is one contiguous run of rows: in memory, or streamed into the zarr store ``target``
+    (replacing one there only with ``overwrite``) and read back backed. With ``expressed_only`` the cells with no expression (``EXPRESSED`` false) are in no graph and left out.
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if expressed_only else None
