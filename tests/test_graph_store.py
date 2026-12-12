@@ -155,14 +155,16 @@ def test_above_the_budget_without_spill_path_it_warns_and_loads(make_cfg, make_s
     assert len(datasets[0]) > 0
 
 
-def test_a_broken_store_in_spill_path_says_to_delete_it(make_cfg, make_spatial_adata, tmp_path):
+def test_a_store_in_spill_path_is_read_as_it_is_and_says_how_to_rewrite_it(
+    make_cfg, make_spatial_adata, tmp_path, capsys
+):
     make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
-    (tmp_path / "s" / "sample.zarr").mkdir(parents=True)
+    (tmp_path / "s" / "sample.zarr").mkdir(parents=True)  # not a store: reading it fails, nothing rewrites it
     cfg = make_cfg(extra=["dataset.h5ad_data", str(source), "dataset.budget_before_spill", "0 B",
                           "dataset.spill_path", str(tmp_path / "s")])  # fmt: skip
-    with pytest.raises(Exception) as e:
+    with pytest.raises(Exception):  # noqa: B017 (whatever annchain raises on a broken store)
         load_graph_datasets(cfg)
-    assert f"Delete {tmp_path / 's'}" in "".join(e.value.__notes__)
+    assert f"Reading {tmp_path / 's' / 'sample.zarr'} as it is (delete it" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("factor", "spills"), [(0.99, True), (1.01, False)])
