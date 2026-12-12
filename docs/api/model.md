@@ -26,6 +26,33 @@ This is the main model class that can be used to define, train, and evaluate the
     model.LocalModel
 ```
 
+### Data contract
+
+Models are built from, and trained on, :class:`torch_geometric.data.Dataset` subclasses that follow a small contract: one graph per sample/window with `x [N, G]`, `edge_index` and, for classification, a one-hot `y [N, C]`, plus `var_names`, `class_names` and `label_counts()` as metadata. Training uses geome's `GraphDataset`, from one of two sources:
+
+Both are prepared by one [annchain](https://github.com/theislab/annchain) chain per sample key, of [annchain-anndata](https://github.com/theislab/annchain-anndata) steps: `anndata:add_mask` without `values` (cells with no expression), `squidpy:add_spatial_neighbors_radius` (or `_knn`, `_delaunay`: each graph's neighbours, built on its own cells) and `anndata:sort` (each graph one contiguous run of rows).
+
+- **In memory**: `load_graph_datasets` reads `dataset.h5ad_data` and runs the chain in memory; `build_graph_datasets` runs it on an AnnData you have. With `dataset.segmentation_robustness`, `load_training_adata` applies the noise first.
+- **Graph stores**: one `<sample key>.zarr` per key, written by `write_graph_stores`, whose last step is `anndata:sort` with a `target`: the cells are streamed into the store a block of rows at a time. Set `dataset.graph_store` to their directory and training only opens them. Without it, a dataset that takes more than `dataset.budget_before_spill` (a size such as `"16 GiB"`) to load is written to stores in `dataset.spill_path` and trained from there; stores already in `spill_path` are read as they are, so delete them after changing the data or the graph settings (with no `spill_path` it is loaded anyway, with a warning).
+
+```{eval-rst}
+.. currentmodule:: interscale
+
+.. autosummary::
+    :nosignatures:
+    :toctree: generated
+
+    data.ModelDataset
+    data.InMemoryGraphDataset
+    data.ConcatGraphDataset
+    data.load_training_adata
+    data.build_graph_datasets
+    data.inference_graphs
+    data.write_graph_stores
+    data.open_graph_stores
+    data.load_graph_datasets
+```
+
 ### InterScale module
 
 InterScale is built from composable local and global modules. The combined modules wire them together into a full model. The base classes (`LocalModule`, `GlobalModule`) define the interface — subclass either to implement a custom architecture and pass it to any model class.
@@ -83,49 +110,28 @@ Two combined modules are available. `DualDecoderCombinedModule` is the default a
 ## Usage example
 
 ```
-import scanpy as sc
-from interscale
-from interscale.tl import prepare_geome_dataset
-from interscale.geome_dataloader import GraphAnnDataModule
+import anndata as ad
+import interscale
+from interscale.config import load_config
+from interscale.data import build_graph_datasets
+from interscale.data import GraphDataModule
 
 # Load your model and training configurations
 cfg = load_config(cfg_path)
 
-# Load your data
+# Load your data and build one graph per sample, split into train / val (/ test)
 adata = ad.read_h5ad("your_data.h5ad")
+datasets = build_graph_datasets(adata, cfg)
 
-# Setup anndata
-interscale.model.CombinedModel._setup_anndata(
-    adata = adata,
-    prediction_task = PREDICTION_TASK,
-    layer_key = "norm",
-    sample_key_list = ["sample"],
-    prediction_obs = prediction_obs
-)
+# The model reads its input/output sizes and class names from the training split
+model = interscale.model.CombinedModel(datasets[0], cfg=cfg)
 
-# Initialize the model
-model = interscale.model.CombinedModel(
-    adata,
-    cfg = cfg
-)
-
-pyg_data_list, _ = prepare_geome_dataset(adata, cfg)
-dm = GraphAnnDataModule(datas=pyg_data_list,
-                        num_workers=1,
-                        batch_size=int(cfg.dataset.batch_size),
-                        pct_mask_nodes=cfg.dataset.pct_mask_nodes,
-                        learning_type="node")
+dm = GraphDataModule.from_cfg(datasets, cfg)
 
 # Train the model
-model.train(max_epochs = 20,
-           datamodule = dm,
-           early_stopping = True,
-           batch_size = int(cfg.dataset.batch_size),
-           train_size = float(cfg.dataset.train_size),
-           validation_size = float(cfg.dataset.val_size),
-           wandb_use = False)
+model.train(max_epochs=20, datamodule=dm, early_stopping=True, wandb_use=False)
 
-# Get model output
+# Write embeddings, predictions and attention into the AnnData
 result = model.get_model_output(adata)
 
 # Please check tutorials for more details and downstream steps

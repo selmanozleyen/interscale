@@ -276,7 +276,7 @@ class TrainingPlan(pl.LightningModule):
         cross_corr: Literal["gene", "cell"],
         batch_size: int,
         class_weights: np.ndarray | None = None,
-        class_labels: list[str] | None = None,
+        class_names: list[str] | None = None,
         *,
         lr_scheduler: None | Literal["ReduceLROnPlateau", "CosineWarmupScheduler"] = None,
         weight_decay: float = 1e-6,
@@ -294,7 +294,7 @@ class TrainingPlan(pl.LightningModule):
         self.cross_corr = cross_corr
         self.batch_size = batch_size
         self.class_weights = class_weights
-        self.class_labels = class_labels
+        self.class_names = class_names
         self.weight_decay = weight_decay
         self.lr_scheduler = lr_scheduler
         self.patience_in_steps = patience_in_steps
@@ -319,7 +319,7 @@ class TrainingPlan(pl.LightningModule):
         # graphs fell into batches -- a batch holding one class turns macro-F1 into accuracy.
         masked_metrics = None
         if "classification" in self.prediction_task:
-            metrics = self._setup_classification_metrics(self.module.n_output, self.class_labels)
+            metrics = self._setup_classification_metrics(self.module.n_output, self.class_names)
             self.loss = self._setup_classification_loss(self.loss_type, self.class_weights)
             # Must name a metric that is actually logged -- this is handed to Lightning as the
             # LR-scheduler monitor. "val_f1" never existed; only val_f1_micro/macro/<class> do.
@@ -378,7 +378,7 @@ class TrainingPlan(pl.LightningModule):
             return SCE_EntropyATT_Loss()
 
     @staticmethod
-    def _setup_classification_metrics(num_outputs: int, class_labels: list[str] | None = None):
+    def _setup_classification_metrics(num_outputs: int, class_names: list[str] | None = None):
         metrics = {
             "accuracy": torchmetrics.Accuracy(task="multiclass", num_classes=num_outputs),
             "f1_micro": torchmetrics.F1Score(task="multiclass", num_classes=num_outputs, average="micro"),
@@ -386,7 +386,7 @@ class TrainingPlan(pl.LightningModule):
         }
         # One scalar metric per class (logged as <mode>_f1_<label>, the names used so far). A
         # ModuleDict key may not contain ".", so that one character is replaced.
-        labels = class_labels if class_labels is not None else [str(i) for i in range(num_outputs)]
+        labels = class_names if class_names is not None else [str(i) for i in range(num_outputs)]
         for idx, label in enumerate(labels):
             metrics[f"f1_{str(label).replace('.', '_')}"] = SingleClassF1Score(num_classes=num_outputs, class_idx=idx)
         return MetricCollection(metrics)

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-InterScale is a Python package for multi-scale cell interaction analysis in spatial transcriptomics data. It combines a local, graph-based component (cell-neighborhood scale) with a global, transformer-based component (whole-sample scale) into a single trainable model. It is built on top of `geome`/PyTorch Geometric, AnnData, scanpy/squidpy, `scvi-tools` (for AnnData registration/data management), and `lightning`/`pytorch_lightning` for training.
+InterScale is a Python package for multi-scale cell interaction analysis in spatial transcriptomics data. It combines a local, graph-based component (cell-neighborhood scale) with a global, transformer-based component (whole-sample scale) into a single trainable model. It is built on top of `geome`/PyTorch Geometric, AnnData (zarr graph stores for out-of-core training), scanpy/squidpy, and `lightning`/`pytorch_lightning` for training. `scvi-tools` is used only for `scvi.nn.Encoder` in the `SCVI` local module; data handling does not go through it.
 
 For the scientific motivation, model design rationale, and terminology behind this architecture (from the InterScale preprint — Drummer, Jiménez et al., bioRxiv 2026), see [`.claude/background.md`](.claude/background.md). Read it before working on model/module architecture, loss functions, or the interpretability/evaluation pipeline — it explains _why_ the local/global split and dual-decoder design exist, not just what the code does.
 
@@ -37,6 +37,8 @@ hatch run docs:build
 hatch run docs:open
 ```
 
+`geome` comes from a sibling checkout (`../geome` on its `feat/graph-dataset` branch), see "Sibling package" below.
+
 Training entrypoints are run as scripts, not via a CLI command:
 
 ```bash
@@ -60,17 +62,18 @@ Everything is driven by a single `yacs` `CfgNode` (`cfg`), built via `interscale
 
 ### Model hierarchy (`interscale.model`)
 
-`BaseModel` (`model/base/_base_model.py`) mimics the `scvi-tools` model API pattern:
-- Uses an `scvi.data.AnnDataManager` (registered via `_setup_anndata`/`register_fields`) to validate and access fields on the `AnnData` object (expression layer, sample/library keys, prediction obs, split key). This is why models require `ModelClass._setup_anndata(...)` to be called before instantiation — it registers the manager keyed by an AnnData UUID stored in `adata.uns`.
+`BaseModel` (`model/base/_base_model.py`) is built from a PyG dataset, not from an AnnData:
+- `Model(train_dataset, cfg)` takes an `interscale.data.ModelDataset` (a protocol; normally `build_graph_datasets(adata, cfg)[0]`) and reads only metadata from it: `n_input = dataset.num_node_features`, `n_output` = `dataset.num_classes` (classification) or `n_input` (regression), `class_names = dataset.class_names`, and `WeightedCE` weights from `dataset.label_counts(prediction_level)`. It keeps no reference to the data. There is no `_setup_anndata` and no `AnnDataManager`.
+- `get_model_output(adata)` works on an in-memory AnnData: `BaseModel._prepare_output` checks the genes against `var_names` and builds the graphs with `data.inference_graphs`: geome's `GraphDataset`, one graph per value of the first sample key over all splits (as on `main`), neighbours built per graph with a temporary `obsp` that is removed afterwards. Each graph comes with its cells' row positions, which is how outputs are written back (`.iloc[rows]`); `obs_names` are left alone.
 - `prediction_task` is `"classification"` or `"regression"`; `prediction_level` is `"node"` or `"graph"` — these gate a lot of branching throughout the codebase (loss selection, decoder output shape, evaluation output storage).
-- `save`/`load` persist only the module `state_dict`, with filenames derived from `tl.utils.get_model_filename_prefix(cfg, local_component, global_component)`. `load` includes legacy state-dict key remapping (`global_module.module.` → `global_module.`, stripped `module.` prefixes, and `tl.utils.detect_and_remap_state_dict_keys`) to stay compatible with older/wandb-saved checkpoints.
+- `save`/`load` persist the module `state_dict` plus an `attr_dict` (`var_names`, `class_names`) that `load(dir_path, dataset, cfg, ...)` checks against the dataset it is given (checkpoints without it skip the check), with filenames derived from `tl.utils.get_model_filename_prefix(cfg, local_component, global_component)`. `load` includes legacy state-dict key remapping (`global_module.module.` → `global_module.`, stripped `module.` prefixes, and `tl.utils.detect_and_remap_state_dict_keys`) to stay compatible with older/wandb-saved checkpoints.
 
 Three concrete models subclass `BaseModel`, differing in which components they instantiate and which module class they wrap:
 - `LocalModel` — local (graph) component only.
 - `GlobalModel` — global (transformer) component only.
 - `CombinedModel` — both; wraps either `CombinedModule` or `DualDecoderCombinedModule` (when `cfg.model.decoder.dual_decoder` is `True`, both local and global components get their own decoder instead of sharing one).
 
-`BaseModel._register_local_component` / `_register_global_component` look up `cfg.model.local_component.name` / `cfg.model.global_component.name` and instantiate the matching module class (currently `"GCN"` and `"self-attn-transformer"` respectively) — adding a new local/global component means adding a branch here plus a corresponding config file.
+Each subclass sets the class attributes `local_component` / `global_component` (they pick the checkpoint filename) and `interscale.model.MODEL_CLASSES` maps the `--model_type` names to the classes. Modules are built by `LocalModule.from_config` / `GlobalModule.from_config`, which dispatch on `cfg.model.local_component.name` / `cfg.model.global_component.name` (e.g. `"GCN"`, `"self-attn-transformer"`) — adding a component means a branch there plus a config file.
 
 ### Module hierarchy (`interscale.module`)
 
@@ -80,13 +83,28 @@ Mirrors the model hierarchy at the `pytorch_lightning`/`LightningModule` level:
 - `module/global_modules/` — transformer-based global encoder (`TransformerNodeEncoderHook`) plus supporting transformer encoder/layer/utils, encoding whole-sample (long-range) context across cells.
 - `module/combined_module/` — `CombinedModule` and `DualDecoderCombinedModule` compose a local module + global module sequentially: local embeddings feed into the global (transformer) component, and predictions/attention/CLS tokens are extracted from there (see `CombinedModel.get_model_output` in `model/combined_model.py` for the full inference/evaluation flow, including how attention matrices and horizontal/vertical CLS tokens are extracted and padded to `max_seq_len`).
 
-### Data pipeline: AnnData → PyG graphs
+### Data contract (`interscale.data`)
 
-`interscale.tl.geome_utils.prepare_geome_dataset` / `prepare_a2d_dataset` bridge AnnData and PyTorch Geometric using `geome`:
-- Iterates per-sample/library (`cfg.dataset.sample_key`), builds a spatial neighbor graph per sample (`squidpy`-style `spatial_neigbors_kwargs`, converted to an edge index via `geome.transforms.AddEdgeIndex`), and yields one PyG `Data` object per sample.
-- Splits data by `cfg.dataset.split_key` (an `adata.obs` column that must contain `train`/`val`, optionally `test`) — this must exist in the AnnData before calling `prepare_geome_dataset`.
-- Handles both classification (one-hot encodes `prediction_obs`) and regression prediction tasks, and optionally attaches precomputed embeddings (`cfg.model.global_component.parameters.type_gex_embedding == "Precomputed"`) from `adata.obsm`.
-- `interscale.geome_dataloader.GraphAnnDataModule` wraps the resulting `list[Data]` splits into a `LightningDataModule`. For node-level learning it corrupts the reconstruction input for each dataloader construction (redrawn every epoch by `NodeMaskResampleCallback`) — this is the masking scheme used for self-supervised node reconstruction/robustness experiments referenced in `config_files/legnini_example.yaml`'s `pct_mask_nodes` and `dataset.segmentation_robustness`.
+Everything between storage and model is a `torch_geometric.data.Dataset` following one contract (`data/_graph_dataset.py`, read its module docstring): `len()`/`get(i)` return one `Data` per graph with `x [N, G]`, `edge_index`, and for classification a one-hot `y [N, C]`; metadata `var_names`, `class_names`, `label_counts(level)`. `num_node_features`/`num_classes` come from metadata, because PyG's defaults load data (`num_classes` loads _every_ graph). Two implementations: `InMemoryGraphDataset` (a list of `Data`) and geome's `GraphDataset` (below), which is what training uses.
+
+- `load_graph_datasets(cfg)` — what `main.py`/`main_sweep.py` call (via `main.build_run`): `[train, val(, test)]`. A graph is the cells of one value of `[cfg.dataset.split_key, key]` for each key of `cfg.dataset.sample_key` (several keys give several sets of graphs, concatenated per split with `ConcatGraphDataset`, each cell once per key, as on `main`), so a sample with cells in two splits gives two graphs, each built on its own cells (InterScale's long-standing behaviour). Two paths, sharing only `_datasets`:
+  - Both paths run `_chain`: one annchain chain per sample key of annchain-anndata steps (`anndata:add_mask` without `values` (non-zero rows), then `squidpy:add_spatial_neighbors_delaunay`/`_radius`/`_knn` with `library=[split, key]` writing `obsp[f"{key}_connectivities"]` in memory and `obsp["spatial_connectivities"]` (`STORE_KEY`) in a store, then `anndata:sort`, given a `target` for a store; `write_graph_stores` replaces a store only with `overwrite=True`). annchain-anndata comes from git (theislab/annchain-anndata#9's head until #8 and #9 merge), hence Python >= 3.13 and anndata >= 0.14.
+  - **In memory** (`cfg.dataset.graph_store` unset): `load_graph_datasets` loads `h5ad_data` (`anndata:load`), drops cells with no expression and runs the chain in memory; `build_graph_datasets(adata, cfg)` runs it on a given AnnData, every cell kept. If the load would take more than `cfg.dataset.budget_before_spill` (`annchain_anndata.memory_size`, from metadata), the cells are written to stores in `cfg.dataset.spill_path` (`overwrite` off: stores already there are read as they are, with a note to delete them if opening fails) and training reads them; with no `spill_path` it warns and loads anyway. Segmentation noise (`load_training_adata`) is applied in memory, before the chain.
+  - **Graph stores** (`cfg.dataset.graph_store` = a directory): `write_graph_stores(source, cfg, path)` writes one `<key>.zarr` per sample key (`anndata:sort` with a `target`: obs sorted in memory, X/layers/obsm streamed a block of rows at a time with zarrs); `open_graph_stores` only opens them. Segmentation noise needs the in-memory path and raises with a store.
+- Neighbours: every graph is built by one of annchain-anndata's `squidpy:add_spatial_neighbors_*` steps, picked by `_build._neighbors(cfg)` from `cfg.dataset.spatial_neigbors_kwargs`: Delaunay if `delaunay`, else radius if `radius` is set (every config sets one; `n_neighs` is then ignored), else kNN, the same graphs as the deprecated `sq.gr.spatial_neighbors`. Training and stores run it in `_chain`; the segmentation noise, `inference_graphs` and `tl.get_average_local_and_global_size` call it directly through `_build._add_spatial_neighbors`.
+- `GraphDataModule` (`data/_datamodule.py`, `.from_cfg(datasets, cfg)`; `interscale.geome_dataloader.GraphAnnDataModule` is a deprecated alias) is geome's data module with `Mask` as its `item_transform`: masks are drawn per item from `(seed, epoch, idx)` (train) or `(seed, idx)` (val/test, masked only for node-level learning), on a shallow copy, so stored graphs are never mutated and draws do not depend on `num_workers`.
+
+### Sibling package: `geome`
+
+A `[tool.uv] sources` path to a sibling checkout, not a PyPI release: `../geome` must be on its `feat/graph-dataset` branch.
+
+**`geome`** — `GraphDataset(source, by=, x=, y=, extra=, split=, split_key=, edges="spatial_connectivities")`: one PyG graph per value of the `by` columns of `obs` (graphs are numbered by the `by` categories). `source` is an AnnData (in memory, backed or lazy) or a zarr store (a path, a `zarr.Group` or any zarr store) in which every graph is one contiguous run of rows (else it raises). Each graph carries `row`, its cells' row positions in `source`. `geome.ann2data`/`iterables`/`transforms` are deprecated (a `FutureWarning` on import); `tl.geome_utils` imports them inside its functions so `import interscale` stays quiet. Fields are `anndata.acc` references (`A.X`, `A.layers["k"]`, `A.obsm["k"]`) or their dotted strings (`"layers.k"`); `y` may also be a bare `obs` column name. From a store, `__getitems__` (what DataLoaders call per batch) reads each array once for the whole batch — the graphs' row ranges merged where they touch, as one zarr selection, all arrays awaited together (`geome/_zarr.py`, zarr internals, hence `zarr>=3.4,<3.5`) — through the zarrs codec pipeline, which `GraphDataset` sets on the arrays it opens (no global zarr setting). On vannan25 (A100) that is 10.8 s/epoch from a sharded store against 9.3 s in memory; reading graph by graph was 14.2 s, and zarr's default codecs on a sharded store 15 s. `GraphDataModule(train=, val=, test=, predict=, batch_size=, item_transform=, seed=)` shuffles train by `(seed, epoch)` and applies `item_transform(data, *, idx, epoch, split)`; the epoch arrives through `loader.sampler.set_epoch`, which Lightning calls every epoch. With `num_workers=0` (the default; it measured faster than worker processes, which are re-forked every epoch) batches load on a prefetch thread (`geome._prefetch.Prefetch`).
+
+`tests/test_graph_store.py` checks that both paths give the graphs of the old `prepare_geome_dataset` path.
+
+### Legacy path: `tl.geome_utils`
+
+`interscale.tl.geome_utils.prepare_geome_dataset` / `prepare_a2d_dataset` are the old Ann2Data path (geome's `Ann2DataBasic` with `ToCategoryIterator`, `AddEdgeIndex` per graph, `SaveOneHotEncodeLabels`), kept as the reference the tests compare against; neither training nor inference uses it.
 
 ### Masking (`tl/masking.py`)
 

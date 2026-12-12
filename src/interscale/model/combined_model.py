@@ -3,91 +3,53 @@ import pandas as pd
 from anndata import AnnData
 from yacs.config import CfgNode as CN
 
+from interscale.data import ModelDataset
 from interscale.model.base._base_model import BaseModel
 from interscale.module import CombinedModule, DualDecoderCombinedModule
-from interscale.tl import prepare_a2d_dataset
 from interscale.train import NodeMaskingTrainingPlan
 
 
 class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
     """Combined model with both local and global components."""
 
-    _module_cls = CombinedModule
+    local_component = True
+    global_component = True
 
     def __init__(
         self,
-        adata: AnnData,
+        dataset: ModelDataset,
         cfg: CN,
     ):
-        super().__init__(adata, cfg)
-
-        self._module_kwargs = self._cfg.model
-
-        self.local_component = True
-        self.global_component = True
-        # Initialize the combined module with both local and global components
-        if self._cfg.model.decoder.dual_decoder:
-            self.module = DualDecoderCombinedModule(
-                cfg=self._cfg,
-                n_input=self.n_input,
-                n_output=self.n_output,
-                n_embed=self.n_embed,
-                decoder_type=None,  # Container doesn't need its own decoder, only submodules do
-                dropout_decoder=self._cfg.model.decoder.dropout_decoder,
-                decoder_hidden_dims=self._cfg.model.decoder.hidden_dims,
-                mask_percentage=self._cfg.dataset.mask_percentage,
-                mask_strategy=self._cfg.dataset.mask_strategy,
-            )
-        else:
-            self.module = CombinedModule(
-                cfg=self._cfg,
-                n_input=self.n_input,
-                n_output=self.n_output,
-                n_embed=self.n_embed,
-                decoder_type=None,  # Container doesn't need its own decoder, only global module does
-                dropout_decoder=self._cfg.model.decoder.dropout_decoder,
-                decoder_hidden_dims=self._cfg.model.decoder.hidden_dims,
-                mask_percentage=self._cfg.dataset.mask_percentage,
-                mask_strategy=self._cfg.dataset.mask_strategy,
-            )
-
+        super().__init__(dataset, cfg)
+        # With dual_decoder, the local and global components each get their own decoder; the
+        # container itself never decodes.
+        module_cls = DualDecoderCombinedModule if cfg.model.decoder.dual_decoder else CombinedModule
+        self.module = module_cls(
+            cfg=cfg,
+            n_input=self.n_input,
+            n_output=self.n_output,
+            n_embed=self.n_embed,
+            decoder_type=None,
+            dropout_decoder=cfg.model.decoder.dropout_decoder,
+            decoder_hidden_dims=cfg.model.decoder.hidden_dims,
+            mask_percentage=cfg.dataset.mask_percentage,
+            mask_strategy=cfg.dataset.mask_strategy,
+        )
         self._model_summary_string = self._model_summary_string + self.module.get_model_summary()
 
-    def get_model_output(self, adata: AnnData | None = None, prefix: str = ""):
+    def get_model_output(self, adata: AnnData, prefix: str = ""):
         """Save the embeddings, predictions and attentionsin the adata object.
 
         Parameters
         ----------
         adata
-            AnnData object to run the model on. If `None`, the model's AnnData object is used.
+            AnnData object to run the model on. Must have the genes the model was built with;
+            the outputs are written into it.
         prefix
             Prefix for the output columns.
         """
-        if not self.is_trained_:
-            raise RuntimeError("Please train the model first.")
-
-        adata = self._validate_anndata(adata)
-
-        # Check for duplicate observation names
-        adata.obs_names = [
-            str(i) for i in range(1, len(adata.obs_names) + 1)
-        ]  # ensure that no duplicate observation names are present
-        assert len(adata.obs_names) == len(adata.obs_names.unique()), (
-            f"Duplicate observation names found. Expected {len(adata.obs_names)} unique names but found {len(adata.obs_names.unique())}"
-        )
-
-        assert "spatial" in adata.obsm, "Missing spatial coordinates"
-        assert adata.obsm["spatial"].shape[0] > 0, "No spatial coordinates found"
-
-        a2d = prepare_a2d_dataset(self._cfg)
-        pyg, _ = list(a2d(adata))
-
-        obs_names_str = adata.obs_names.astype(int).astype(str)
-
-        # Check for duplicate observation names
-        assert len(obs_names_str) == len(obs_names_str.unique()), (
-            f"Duplicate observation names found. Expected {len(obs_names_str)} unique names but found {len(obs_names_str.unique())}"
-        )
+        adata, pyg = self._prepare_output(adata)
+        obs_names_str = adata.obs_names
 
         # Create empty DataFrame with correct shape
         local_embeddings_df = pd.DataFrame(index=obs_names_str, columns=range(self.n_embed), dtype=np.float32)
@@ -109,7 +71,7 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
         cls_token_horizontal = np.full(len(adata.obs_names), np.nan)
         cls_token_vertical = np.full(len(adata.obs_names), np.nan)
 
-        for batch in pyg:
+        for rows, batch in pyg:
             ## Local model output
             local_embedding = self.module.local_module.forward(batch.x, batch.edge_index)
             if self._cfg.model.decoder.dual_decoder:
@@ -117,10 +79,9 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
                 # used to pass an explicit arange, which was the same identity gather.
                 y_pred_local = self.module.predict_local(local_embedding)
 
-            sample_mask_local = local_embeddings_df.index.isin(batch.obs_names.numpy().astype(int).astype(str))
-            local_embeddings_df.loc[sample_mask_local] = local_embedding.detach().cpu().numpy()
+            local_embeddings_df.iloc[rows] = local_embedding.detach().cpu().numpy()
             if self._cfg.model.decoder.dual_decoder:
-                y_pred_local_df.loc[sample_mask_local] = y_pred_local.detach().cpu().numpy()
+                y_pred_local_df.iloc[rows] = y_pred_local.detach().cpu().numpy()
 
             ## Global model output
             transformer_in, global_embedding, src_padding_mask, pad_index_nodes, I = self.module.global_module.evaluate(
@@ -130,20 +91,19 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
             y_pred_global = self.module.predict_global(global_embedding, src_padding_mask, self.prediction_level)
             ## Save model output
 
-            batch_obs_names_str = batch.obs_names.numpy().astype(int).astype(str)[pad_index_nodes[0]]
-            sample_mask = global_embeddings_df.index.isin(batch_obs_names_str)
-            global_embeddings_df.loc[sample_mask] = global_embedding[:-1].squeeze(1).detach().cpu().numpy()
-            cls_token_horizontal[sample_mask] = I[-1, :-1].squeeze().cpu().detach().numpy()
-            cls_token_vertical[sample_mask] = I[:-1, -1].squeeze().cpu().detach().numpy()
+            seq_rows = rows[np.asarray(pad_index_nodes[0])]  # the sequence's cells, as rows of adata
+            global_embeddings_df.iloc[seq_rows] = global_embedding[:-1].squeeze(1).detach().cpu().numpy()
+            cls_token_horizontal[seq_rows] = I[-1, :-1].squeeze().cpu().detach().numpy()
+            cls_token_vertical[seq_rows] = I[:-1, -1].squeeze().cpu().detach().numpy()
             attn_matrix = I[:-1, :-1].cpu().detach().numpy()
             # Pad attention matrix to match max_seq_len with NaN
             padded_attn = np.full(
                 (attn_matrix.shape[0], self._cfg.model.global_component.parameters.max_seq_len), np.nan
             )
             padded_attn[:, : attn_matrix.shape[1]] = attn_matrix
-            attention_matrix_df.loc[sample_mask] = padded_attn
+            attention_matrix_df.iloc[seq_rows] = padded_attn
 
-            y_pred_global_df.loc[sample_mask] = y_pred_global.detach().cpu().numpy()
+            y_pred_global_df.iloc[seq_rows] = y_pred_global.detach().cpu().numpy()
 
         adata = self.save_evaluation_results(
             adata,

@@ -13,7 +13,6 @@ from interscale.tl.utils import get_model_filename_prefix
 from interscale.train._trainingplans import TrainingPlan
 from interscale.train._utils import (
     MetricsHistory,
-    NodeMaskResampleCallback,
     PostWarmupEarlyStopping,
     PostWarmupModelCheckpoint,
 )
@@ -122,11 +121,10 @@ class NodeMaskingTrainingPlan:
 
         # TODO: change steps per epoch to be based on datamodule
         # steps_per_epoch = math.ceil(len(train_ds) / cfg.dataset.batch_size)
-        steps_per_epoch = math.ceil(len(datamodule.train_data) / self.batch_size)
+        steps_per_epoch = math.ceil(len(datamodule.datasets["train"]) / self.batch_size)
         print("Steps per epoch", steps_per_epoch)
         lr_monitor = LearningRateMonitor(logging_interval="epoch")
         self.history_ = MetricsHistory()
-        mask_resample_callback = NodeMaskResampleCallback() if self._cfg.dataset.mask_percentage > 0 else None
         checkpoint_callback = None
         loss_callback = None
         performance_callback = None
@@ -140,7 +138,7 @@ class NodeMaskingTrainingPlan:
             self._cfg.optim.cross_corr,
             self.batch_size,
             self.class_weights,
-            self.class_labels if self.prediction_task == "classification" else None,
+            self.class_names if self.prediction_task == "classification" else None,
             **plan_kwargs,
             lr_scheduler=self._cfg.optim.lr_scheduler,
             weight_decay=self._cfg.optim.wd,
@@ -218,7 +216,6 @@ class NodeMaskingTrainingPlan:
                 performance_callback,
                 loss_callback,
                 self.history_,
-                mask_resample_callback,
                 checkpoint_callback,
             ]
             if callback is not None
@@ -283,8 +280,9 @@ class NodeMaskingTrainingPlan:
                 print(f"Best {performance_callback.monitor}: {performance_callback.best_score:.4f}")
 
         if self._cfg.model.save is not None:
-            print("Model checkpoint will be saved in: ", self._cfg.model.save + run_name + "model.ckpt")
-            trainer.save_checkpoint(self._cfg.model.save + run_name + "model.ckpt")
+            ckpt_path = os.path.join(self._cfg.model.save, run_name + "model.ckpt")
+            print("Model checkpoint will be saved in: ", ckpt_path)
+            trainer.save_checkpoint(ckpt_path)
             self.save(self._cfg.model.save)
 
         # Close WandB logger if it was used

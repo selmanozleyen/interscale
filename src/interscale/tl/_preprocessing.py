@@ -1,10 +1,15 @@
+import warnings
 from typing import Literal
 
 import numpy as np
-import squidpy as sq
 
 
 def remove_zero_expression_cells(adata):
+    warnings.warn(
+        "remove_zero_expression_cells is deprecated: use annchain_anndata.add_mask (no values) and select.",
+        FutureWarning,
+        stacklevel=2,
+    )
     zero_expression_cells = np.array(adata.X.sum(axis=1) == 0).flatten()
     print(f"Nr. of zero expression cells: {zero_expression_cells.sum()}")
     if zero_expression_cells.sum() > 0:
@@ -37,11 +42,11 @@ def get_average_local_and_global_size(
 
     ## Local: avg direct-neighbor count * n_layers
     if "spatial_connectivities" not in adata.obsp:
-        kwargs = dict(cfg.dataset.spatial_neigbors_kwargs)
+        from interscale.data._build import _add_spatial_neighbors  # here: interscale.data imports interscale.tl
+
         # library_key is only filled in by prepare_geome_dataset, so pick the first sample key here
-        kwargs["library_key"] = kwargs.get("library_key") or cfg.dataset.sample_key[0]
-        adata.obs[kwargs["library_key"]] = adata.obs[kwargs["library_key"]].astype("category")
-        sq.gr.spatial_neighbors(adata, **kwargs)
+        library = cfg.dataset.spatial_neigbors_kwargs.get("library_key") or cfg.dataset.sample_key[0]
+        _add_spatial_neighbors(adata, cfg, library=[["obs", library]])
     n_layers = cfg.model.local_component.parameters.num_layers
     conn = adata.obsp["spatial_connectivities"].tocsr()
     local_cells = conn.getnnz(axis=1).mean() * n_layers

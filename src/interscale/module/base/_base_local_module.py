@@ -52,8 +52,8 @@ class LocalModule(BaseModule):
         local_embedding = self.forward(batch_masked.x, batch_masked.edge_index)
         y_pred = self.decoder.forward(local_embedding)
 
-        assert y_pred.shape[0] == len(batch.obs_names), (
-            f"Mismatch: y_pred.shape: {y_pred.shape[0]}, batch.obs_names: {len(batch.obs_names)}"
+        assert y_pred.shape[0] == batch.num_nodes, (
+            f"Mismatch: y_pred.shape: {y_pred.shape[0]}, batch.num_nodes: {batch.num_nodes}"
         )
         assert y_pred.shape[1] == self.n_output, (
             f"Mismatch: y_pred.shape: {y_pred.shape[1]}, self.n_output: {self.n_output}"

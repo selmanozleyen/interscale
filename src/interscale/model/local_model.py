@@ -4,27 +4,23 @@ import torch
 from anndata import AnnData
 from yacs.config import CfgNode as CN
 
+from interscale.data import ModelDataset
 from interscale.model.base._base_model import BaseModel
 from interscale.module.base import LocalModule
-from interscale.tl.geome_utils import prepare_a2d_dataset
 from interscale.train._training import NodeMaskingTrainingPlan
 
 
 class LocalModel(NodeMaskingTrainingPlan, BaseModel):
     """Local model with only local component."""
 
-    _module_cls = LocalModule
+    local_component = True
 
     def __init__(
         self,
-        adata: AnnData,
+        dataset: ModelDataset,
         cfg: CN,
     ):
-        super().__init__(adata, cfg)
-
-        self.local_component = True
-        self.global_component = False
-
+        super().__init__(dataset, cfg)
         self.module = LocalModule.from_config(
             cfg,
             n_input=self.n_input,
@@ -38,47 +34,30 @@ class LocalModel(NodeMaskingTrainingPlan, BaseModel):
         )
 
     @torch.inference_mode()
-    def get_model_output(self, adata: AnnData | None = None, prefix: str = ""):
+    def get_model_output(self, adata: AnnData, prefix: str = ""):
         """Save the embeddings, predictions and attentionsin the adata object.
 
         Parameters
         ----------
         adata
-            AnnData object to run the model on. If `None`, the model's AnnData object is used.
+            AnnData object to run the model on. Must have the genes the model was built with;
+            the outputs are written into it.
         prefix
             Prefix for the output columns.
         """
-        if not self.is_trained_:
-            raise RuntimeError("Please train the model first.")
-
-        adata = self._validate_anndata(adata)
-
-        # Check for duplicate observation names
-        adata.obs_names = [
-            str(i) for i in range(1, len(adata.obs_names) + 1)
-        ]  # ensure that no duplicate observation names are present
-        assert len(adata.obs_names) == len(adata.obs_names.unique()), (
-            f"Duplicate observation names found. Expected {len(adata.obs_names)} unique names but found {len(adata.obs_names.unique())}"
-        )
-
-        a2d = prepare_a2d_dataset(self._cfg)
-        pyg, _ = list(a2d(adata))
-
-        obs_names_str = adata.obs_names.astype(int).astype(str)
+        adata, pyg = self._prepare_output(adata)
+        obs_names_str = adata.obs_names
 
         # Create empty DataFrame with correct shape
         local_embeddings_df = pd.DataFrame(index=obs_names_str, columns=range(self.n_embed), dtype=np.float32)
         y_pred_df = pd.DataFrame(index=obs_names_str, columns=range(self.n_output), dtype=np.float32)
 
-        for batch in pyg:
+        for rows, batch in pyg:
             local_embedding = self.module.forward(batch.x, batch.edge_index)
-            # Get indices for this sample
-            sample_mask = local_embeddings_df.index.isin(batch.obs_names.numpy().astype(int).astype(str))
-            # Fill embeddings directly into the DataFrame
-            local_embeddings_df.loc[sample_mask] = local_embedding.detach().cpu().numpy()
+            local_embeddings_df.iloc[rows] = local_embedding.detach().cpu().numpy()
 
             y_pred = self.module.predict(local_embedding, self.prediction_level)
-            y_pred_df.loc[sample_mask] = y_pred.detach().cpu().numpy()
+            y_pred_df.iloc[rows] = y_pred.detach().cpu().numpy()
 
         # Save embeddings in adata.obsm
         adata = self.save_evaluation_results(

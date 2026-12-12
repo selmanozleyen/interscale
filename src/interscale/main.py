@@ -1,21 +1,20 @@
 import argparse
-import warnings
 from pathlib import Path
 
-import scanpy as sc
-import squidpy as sq
-
-import interscale as interscale
 from interscale.config import load_config
 from interscale.config.cli import add_config_args, print_registry, resolve_cfg_from_args
-from interscale.geome_dataloader import GraphAnnDataModule
-from interscale.pp import apply_segmentation_noise
-from interscale.tl import prepare_geome_dataset, remove_zero_expression_cells, set_full_reproducibility
+from interscale.data import GraphDataModule, load_graph_datasets
+from interscale.model import MODEL_CLASSES
+from interscale.tl import set_full_reproducibility
 
-# geome calls the deprecated `sq.gr.spatial_neighbors` entrypoint; silence its
-# FutureWarnings so they don't flood the training logs.
-warnings.filterwarnings("ignore", category=FutureWarning, message=r".*spatial_neighbors.*")
-warnings.filterwarnings("ignore", category=FutureWarning, message=r".*n_neighs.*")
+
+def build_run(cfg, model_type: str):
+    """The model and datamodule of a training run: what ``main`` and ``main_sweep`` train."""
+    set_full_reproducibility(cfg.optim.seed)  # graph construction may draw (segmentation noise)
+    datasets = load_graph_datasets(cfg)
+    set_full_reproducibility(cfg.optim.seed)  # so the initial weights depend only on optim.seed
+    model = MODEL_CLASSES[model_type](datasets[0], cfg=cfg)
+    return model, GraphDataModule.from_cfg(datasets, cfg)
 
 
 def main(cfg, model_type):
@@ -33,62 +32,8 @@ def main(cfg, model_type):
     if isinstance(cfg, str | Path):
         cfg = load_config(cfg)
 
-    set_full_reproducibility(cfg.optim.seed)
     print(cfg)
-    adata = sc.read_h5ad(cfg.dataset.h5ad_data)
-    adata = remove_zero_expression_cells(adata)
-    print(adata)
-
-    if cfg.dataset.segmentation_robustness is not None:
-        node_fraction = cfg.dataset.segmentation_robustness[0]
-        overflow_fraction = cfg.dataset.segmentation_robustness[1]
-        print("\nApplying segmentation noise:")
-        print(f"- Node fraction: {node_fraction}")
-        print(f"- Overflow fraction: {overflow_fraction}")
-        sq.gr.spatial_neighbors(adata, **cfg.dataset.spatial_neigbors_kwargs)
-        adata = apply_segmentation_noise(adata, node_fraction, overflow_fraction)
-
-    if model_type == "LocalModel":
-        interscale.model.LocalModel._setup_anndata(
-            adata=adata,
-            prediction_task=cfg.dataset.prediction_task,
-            layer_key=cfg.dataset.layer_key,
-            sample_key_list=cfg.dataset.sample_key,
-            prediction_obs=cfg.dataset.prediction_obs,
-        )
-
-        model = interscale.model.LocalModel(adata, cfg=cfg)
-    elif model_type == "GlobalModel":
-        interscale.model.GlobalModel._setup_anndata(
-            adata=adata,
-            prediction_task=cfg.dataset.prediction_task,
-            layer_key=cfg.dataset.layer_key,
-            sample_key_list=cfg.dataset.sample_key,
-            prediction_obs=cfg.dataset.prediction_obs,
-        )
-
-        model = interscale.model.GlobalModel(adata, cfg=cfg)
-    elif model_type == "CombinedModel":
-        interscale.model.CombinedModel._setup_anndata(
-            adata=adata,
-            prediction_task=cfg.dataset.prediction_task,
-            layer_key=cfg.dataset.layer_key,
-            sample_key_list=cfg.dataset.sample_key,
-            prediction_obs=cfg.dataset.prediction_obs,
-        )
-
-        model = interscale.model.CombinedModel(adata, cfg=cfg)
-
-    pyg_data_list, _ = prepare_geome_dataset(adata, cfg)
-    dm = GraphAnnDataModule(
-        datas=pyg_data_list,
-        num_workers=1,
-        batch_size=int(cfg.dataset.batch_size),
-        mask_percentage=cfg.dataset.mask_percentage,
-        mask_strategy=cfg.dataset.mask_strategy,
-        learning_type=cfg.dataset.prediction_level,
-    )
-
+    model, dm = build_run(cfg, model_type)
     model.train(max_epochs=cfg.optim.n_epochs, datamodule=dm, early_stopping=cfg.optim.early_stopping)
 
 
@@ -110,7 +55,7 @@ if __name__ == "__main__":
         dest="model_type",
         type=str,
         default=None,
-        choices=["LocalModel", "GlobalModel", "CombinedModel"],
+        choices=list(MODEL_CLASSES),
         help="The model type: LocalModel, GlobalModel or CombinedModel.",
     )
     args = parser.parse_args()

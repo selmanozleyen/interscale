@@ -101,7 +101,7 @@ class TransformerNodeEncoderHook(GlobalModule):
             # INSERT_YOUR_CODE
             raise NotImplementedError("Long-range attention mask feature is currently not implemented.")
             attention_mask = create_transformer_attention_mask_from_edges(
-                batched_data.edge_index, len(batched_data.obs_names), batched_data.batch, index_nodes, self.n_heads
+                batched_data.edge_index, batched_data.num_nodes, batched_data.batch, index_nodes, self.n_heads
             )
             # Convert attention_mask to same dtype as src_padding_mask
             attention_mask = attention_mask.to(dtype=src_padding_mask.dtype)
@@ -180,7 +180,7 @@ class TransformerNodeEncoderHook(GlobalModule):
                 Self-attention relevance matrix with CLS token.
         """
         # evaluation on single graph
-        batched_data.batch = torch.Tensor(len(batched_data.obs_names) * [0])
+        batched_data.batch = torch.Tensor(batched_data.num_nodes * [0])
         transformer_in, src_padding_mask, pad_index_nodes, attn_mask = self.common_step_local_to_global(
             batched_data, embedding, eval_step=True
         )

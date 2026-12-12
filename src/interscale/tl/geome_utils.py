@@ -1,10 +1,11 @@
 import numpy as np
-from geome import ann2data, iterables, transforms
 from yacs.config import CfgNode as CN
 
 
 def prepare_a2d_dataset(cfg: CN):
     """ """
+    from geome import ann2data, iterables, transforms  # deprecated: only the tests' reference
+
     adj_matrix_loc = "adj_matrix"
 
     category_to_iterate_list = cfg.dataset.sample_key
@@ -64,7 +65,6 @@ def prepare_a2d_dataset(cfg: CN):
             ),
             preprocess=preprocess,
             transform=transform,
-            save_preprocessed_adata=True,
         )
 
 
@@ -72,6 +72,8 @@ def prepare_geome_dataset(adata, cfg: CN):
     """
     Loads, preprocesses and transforms the defined .h5ad data to a list of PyG data according to cfg file.
     """
+    from geome import ann2data, iterables, transforms  # deprecated: only the tests' reference
+
     assert ("classification" in (cfg.dataset.prediction_task)) or ("regression" in (cfg.dataset.prediction_task))
     if "classification" in cfg.dataset.prediction_task:
         assert str(cfg.dataset.prediction_obs) in adata.obs
@@ -94,9 +96,12 @@ def prepare_geome_dataset(adata, cfg: CN):
 
     adj_matrix_loc = "adj_matrix"
     prediction_obs = cfg.dataset.prediction_obs
+    label_key = None
+    if "classification" in cfg.dataset.prediction_task:
+        label_key = prediction_obs
+        adata.obs[label_key] = adata.obs[label_key].astype("category")  # its categories fix the one-hot columns
     category_to_iterate_list = cfg.dataset.sample_key
     layer_key = cfg.dataset.layer_key
-    subset_dict = {}
 
     assert cfg.dataset.split_key in adata.obs.columns, (
         f"split_key '{cfg.dataset.split_key}' not found in adata.obs columns"
@@ -124,10 +129,11 @@ def prepare_geome_dataset(adata, cfg: CN):
                 "obs_names": ["obs_names"],
             }
 
+            # No geome Subset here: a subset (even of every cell) is an AnnData view, and views drop the
+            # categories they no longer contain, which narrows the one-hot y (see split_subset).
             preprocess = transforms.Compose(
                 [
-                    transforms.Subset(key_value=subset_dict, axis="obs"),
-                    transforms.Categorize(keys=list(subset_dict.keys()) + one_hot_encode_list, axis="obs"),
+                    transforms.Categorize(keys=one_hot_encode_list, axis="obs"),
                     transforms.SaveOneHotEncodeLabels(keys=one_hot_encode_list, axis="obs", key_added="one_hot"),
                 ]
             )
@@ -138,11 +144,7 @@ def prepare_geome_dataset(adata, cfg: CN):
                 "obs_names": ["obs_names"],
             }
 
-            preprocess = transforms.Compose(
-                [
-                    transforms.Subset(key_value=subset_dict, axis="obs"),
-                ]
-            )
+            preprocess = None
         if obsm_key is not None:
             if obsm_key not in adata.obsm:
                 raise ValueError(f"Precomputed embeddings key '{obsm_key}' not found in adata.obsm")
@@ -165,19 +167,36 @@ def prepare_geome_dataset(adata, cfg: CN):
             ),
             preprocess=preprocess,
             transform=transform,
-            save_preprocessed_adata=True,
         )
 
-        pyg_train, _ = list(a2d(adata[adata.obs[split_key] == "train"]))
-        pyg_val, _ = list(a2d(adata[adata.obs[split_key] == "val"]))
+        pyg_train = graphs(a2d(split_subset(adata, split_key, "train", label_key)))
+        pyg_val = graphs(a2d(split_subset(adata, split_key, "val", label_key)))
         datas_train.extend(pyg_train)
         datas_val.extend(pyg_val)
         if "test" in np.unique(adata.obs[split_key]):
-            pyg_test, _ = list(a2d(adata[adata.obs[split_key] == "test"]))
+            pyg_test = graphs(a2d(split_subset(adata, split_key, "test", label_key)))
             datas_test.extend(pyg_test)
 
     if "test" in np.unique(adata.obs[split_key]):
-        # datas_test, adata_test = list(a2d(adata[adata.obs[split_key] == "test"]))
-        return [datas_train, datas_val, datas_test], _
+        return [datas_train, datas_val, datas_test], None
 
-    return [datas_train, datas_val], _
+    return [datas_train, datas_val], None
+
+
+def split_subset(adata, split_key: str, split: str, label_key: str | None = None):
+    """The cells of one split, with ``obs[label_key]`` keeping all of its categories.
+
+    An AnnData subset drops the categories it no longer contains, and geome one-hot encodes over the
+    categories a graph's AnnData still has -- so a split missing a class got a narrower ``y`` whose
+    columns meant different classes than in the other splits. (The sample keys must lose theirs: geome
+    builds one graph per remaining category.)
+    """
+    sub = adata[adata.obs[split_key] == split].copy()
+    if label_key is not None:
+        sub.obs[label_key] = sub.obs[label_key].cat.set_categories(adata.obs[label_key].cat.categories)
+    return sub
+
+
+def graphs(out) -> list:
+    """The graphs from an ``Ann2Data`` call: geome <= 0.0.3 returns ``(graphs, extras)``, newer geome a generator."""
+    return list(out[0] if isinstance(out, tuple) else out)

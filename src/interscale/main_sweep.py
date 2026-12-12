@@ -2,27 +2,17 @@ import argparse
 import gc
 import os
 import traceback
-import warnings
 
 import psutil
-import scanpy as sc
-import squidpy as sq
 import wandb
 import yaml
 
-import interscale as interscale
 from interscale.config import load_config
 from interscale.config.cli import add_config_args, print_registry, resolve_cfg_from_args
 from interscale.config.sweep import ARM_PARAM, apply_sweep_config, build_sweep_config, load_arms
-from interscale.geome_dataloader import GraphAnnDataModule
-from interscale.pp.segmentation_noise import apply_segmentation_noise
-from interscale.tl import prepare_geome_dataset, remove_zero_expression_cells, set_full_reproducibility
+from interscale.main import build_run  # also installs main's warning filters
+from interscale.model import MODEL_CLASSES
 from interscale.tl.utils import get_model_filename_prefix
-
-# geome calls the deprecated `sq.gr.spatial_neighbors` entrypoint; silence its
-# FutureWarnings so they don't flood the training logs.
-warnings.filterwarnings("ignore", category=FutureWarning, message=r".*spatial_neighbors.*")
-warnings.filterwarnings("ignore", category=FutureWarning, message=r".*n_neighs.*")
 
 
 def print_memory_usage(stage=""):
@@ -41,28 +31,6 @@ def print_memory_usage(stage=""):
             print(f"[GPU MEMORY] {stage}: Allocated: {gpu_allocated:.2f} GB, Reserved: {gpu_reserved:.2f} GB")
     except ImportError:
         pass
-
-
-def print_memory_debug():
-    """Debug function to see what's consuming memory"""
-    try:
-        import gc
-
-        # Get object counts by type
-        objects = gc.get_objects()
-        type_counts = {}
-        for obj in objects:
-            obj_type = type(obj).__name__
-            type_counts[obj_type] = type_counts.get(obj_type, 0) + 1
-
-        # Print top memory consumers
-        print("\n[MEMORY DEBUG] Top object types:")
-        sorted_types = sorted(type_counts.items(), key=lambda x: x[1], reverse=True)
-        for obj_type, count in sorted_types[:10]:
-            print(f"  {obj_type}: {count} objects")
-
-    except (RuntimeError, TypeError, ValueError) as e:
-        print(f"Memory debug failed: {e}")
 
 
 def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None):
@@ -95,13 +63,8 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
 
     assert cfg.wandb.use, "Wandb is not enabled in the configuration file. Necessary for sweep."
 
-    local_component = False
-    global_component = False
-
-    if model_type == "LocalModel" or model_type == "CombinedModel":
-        local_component = True
-    if model_type == "GlobalModel" or model_type == "CombinedModel":
-        global_component = True
+    local_component = MODEL_CLASSES[model_type].local_component
+    global_component = MODEL_CLASSES[model_type].global_component
 
     file_name_prefix = get_model_filename_prefix(cfg, local_component, global_component)
 
@@ -148,77 +111,8 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
             sweep_run.summary["resolved_max_seq_len"] = cfg.model.global_component.parameters.max_seq_len
         sweep_run.summary["resolved_model_save"] = cfg.model.save
 
-    # Seed BEFORE the model is built, with the trial's own seed (i.e. after apply_sweep_config).
-    # train() calls seed_everything too, but only after __init__ has already drawn the initial
-    # weights, so without this the init was unseeded: two runs of an identical config started
-    # from different weights (chen22: best val_f1_macro 0.89 vs 0.30), and optim.seed did not
-    # reproduce a trial. main.py has always seeded here; with it, repeated runs are bit-identical.
-    set_full_reproducibility(cfg.optim.seed)
-
-    ####### PREPROCESSING #######
-    # Load adata
-    adata = sc.read_h5ad(cfg.dataset.h5ad_data)
-    print_memory_usage("After loading h5ad")
-    adata = remove_zero_expression_cells(adata)
-    print(adata)
-    if cfg.dataset.segmentation_robustness is not None:
-        print("Applying segmentation noise...")
-        sq.gr.spatial_neighbors(adata, **cfg.dataset.spatial_neigbors_kwargs)
-        adata = apply_segmentation_noise(adata, cfg.dataset.segmentation_robustness)
-
-    if model_type == "LocalModel":
-        print_memory_usage("Before LocalModel setup")
-        interscale.model.LocalModel._setup_anndata(
-            adata=adata,
-            prediction_task=cfg.dataset.prediction_task,
-            layer_key=cfg.dataset.layer_key,
-            sample_key_list=cfg.dataset.sample_key,
-            prediction_obs=cfg.dataset.prediction_obs,
-        )
-        print_memory_usage("After LocalModel setup")
-
-        model = interscale.model.LocalModel(adata, cfg=cfg)
-        print_memory_usage("After LocalModel creation")
-    elif model_type == "GlobalModel":
-        print_memory_usage("Before GlobalModel setup")
-        interscale.model.GlobalModel._setup_anndata(
-            adata=adata,
-            prediction_task=cfg.dataset.prediction_task,
-            layer_key=cfg.dataset.layer_key,
-            sample_key_list=cfg.dataset.sample_key,
-            prediction_obs=cfg.dataset.prediction_obs,
-        )
-        print_memory_usage("After GlobalModel setup")
-
-        model = interscale.model.GlobalModel(adata, cfg=cfg)
-        print_memory_usage("After GlobalModel creation")
-    elif model_type == "CombinedModel":
-        print_memory_usage("Before CombinedModel setup")
-        interscale.model.CombinedModel._setup_anndata(
-            adata=adata,
-            prediction_task=cfg.dataset.prediction_task,
-            layer_key=cfg.dataset.layer_key,
-            sample_key_list=cfg.dataset.sample_key,
-            prediction_obs=cfg.dataset.prediction_obs,
-        )
-        print_memory_usage("After CombinedModel setup")
-
-        model = interscale.model.CombinedModel(adata, cfg=cfg)
-        print_memory_usage("After CombinedModel creation")
-
-    print_memory_usage("Before prepare_geome_dataset")
-    pyg_data_list, _ = prepare_geome_dataset(adata, cfg)
-    print_memory_usage("After prepare_geome_dataset")
-
-    dm = GraphAnnDataModule(
-        datas=pyg_data_list,
-        num_workers=1,
-        batch_size=int(cfg.dataset.batch_size),
-        mask_percentage=cfg.dataset.mask_percentage,
-        mask_strategy=cfg.dataset.mask_strategy,
-        learning_type=cfg.dataset.prediction_level,
-    )
-    print_memory_usage("After datamodule creation")
+    model, dm = build_run(cfg, model_type)
+    print_memory_usage(f"After building the {model_type} run")
 
     # wandb.agent runs every trial of a sweep inside ONE process, so anything still holding CUDA
     # tensors when a trial ends stays resident and the next trial starts with less GPU memory
@@ -249,7 +143,7 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
         # collection, not in attention, and nothing in the message said so.
         trial_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
     finally:
-        del model, dm, pyg_data_list, adata
+        del model, dm
         gc.collect()
         try:
             import torch
@@ -287,7 +181,7 @@ if __name__ == "__main__":
         dest="model_type",
         type=str,
         default=None,
-        choices=["LocalModel", "GlobalModel", "CombinedModel"],
+        choices=list(MODEL_CLASSES),
         help="The model type: LocalModel, GlobalModel or CombinedModel.",
     )
     parser.add_argument(
