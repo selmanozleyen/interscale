@@ -86,15 +86,13 @@ class GraphDataModule(_GeomeDataModule):
         learning_type: Literal["node", "graph"] = "node",
         seed: int = 0,
     ):
-        if datas is None or len(datas) not in (2, 3):
+        if len(datas) not in (2, 3):
             raise ValueError("datas must hold a train and a validation set, and optionally a test set.")
         if learning_type not in ("node", "graph"):
             raise ValueError(f"learning_type must be 'node' or 'graph', got {learning_type!r}.")
         mask = Mask(mask_strategy, mask_percentage, mask_eval=learning_type == "node", seed=seed)
         super().__init__(*datas, batch_size=batch_size, item_transform=mask, seed=seed, num_workers=num_workers)
         self.mask = mask
-        self.train_data, self.val_data, *rest = datas
-        self.test_data = rest[0] if rest else None
 
     @classmethod
     def from_cfg(cls, datas: Sequence, cfg: CN, num_workers: int = 0) -> GraphDataModule:

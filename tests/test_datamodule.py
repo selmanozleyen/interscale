@@ -57,7 +57,7 @@ def test_workers_draw_the_same_masks(make_datamodule):
 
     received = [batch.mask for batch in dm.val_dataloader()]
 
-    assert _same(_masks(mask, dm.val_data, "val"), received)
+    assert _same(_masks(mask, dm.datasets["val"], "val"), received)
 
 
 def test_prefetch_yields_the_plain_loaders_batches(make_datamodule):

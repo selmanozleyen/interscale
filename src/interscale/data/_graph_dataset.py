@@ -9,7 +9,7 @@ A model needs exactly three things from its data, and all of them are on the dat
 Everything else is an ordinary :class:`torch_geometric.data.Dataset`: ``len()`` graphs, and
 ``get(i)`` returning one :class:`~torch_geometric.data.Data` per sample/window with ``x [N, G]``,
 ``edge_index [2, E]`` and, for classification, a one-hot ``y [N, C]``. Any dataset that satisfies
-this -- :class:`InMemoryGraphDataset`, or :class:`geome.GraphDataset` over an AnnData or
+this (:class:`ModelDataset`) -- :class:`InMemoryGraphDataset`, or :class:`geome.GraphDataset` over an AnnData or
 a zarr store -- can train any InterScale model, which never sees where the graphs came from.
 
 Masking is not part of the contract: :class:`~interscale.data.Mask` draws it per item, as the datamodule's
@@ -19,80 +19,40 @@ Masking is not part of the contract: :class:`~interscale.data.Mask` draws it per
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, Protocol
 
 import numpy as np
 from torch_geometric.data import Data
 from torch_geometric.data import Dataset as PygDataset
 
 
-class GraphDataset(PygDataset):
-    """Base class for the datasets InterScale models train on.
+class ModelDataset(Protocol):
+    """What an InterScale model reads from the dataset it is built from: metadata only, never the graphs.
 
-    Subclasses implement :meth:`len`, :meth:`get` and :meth:`_class_counts`.
-
-    Parameters
-    ----------
-    var_names
-        Names of the ``G`` columns of ``data.x``, in order. Saved with a checkpoint and checked
-        against the dataset it is loaded with.
-    class_names
-        Names of the ``C`` columns of the one-hot ``data.y``, in order. ``None`` for regression.
+    ``var_names`` names the ``G`` columns of ``data.x``, in order (saved with a checkpoint and checked against the
+    dataset it is loaded with); ``class_names`` the ``C`` columns of the one-hot ``data.y``, ``None`` for regression.
     """
 
-    def __init__(self, var_names: Sequence[str], class_names: Sequence[str] | None = None):
-        super().__init__(root=None)
-        self.var_names = [str(v) for v in var_names]
-        self.class_names = None if class_names is None else [str(c) for c in class_names]
-
-    # PyG's defaults read data to answer these: ``num_node_features`` loads ``self[0]`` and
-    # ``num_classes`` loads *every* graph. Both are metadata here.
-    @property
-    def num_node_features(self) -> int:
-        return len(self.var_names)
-
-    @property
-    def num_classes(self) -> int:
-        return 0 if self.class_names is None else len(self.class_names)
-
-    def _class_counts(self) -> np.ndarray:
-        """Cells per class per graph, ``[len(self), num_classes]``."""
-        raise NotImplementedError
+    var_names: Sequence[str]
+    class_names: Sequence[str] | None
+    num_node_features: int
+    num_classes: int
 
     def label_counts(self, level: Literal["node", "graph"]) -> np.ndarray:
-        """Per-class number of training units, ordered like :attr:`class_names`.
-
-        Parameters
-        ----------
-        level
-            ``"node"`` counts cells; ``"graph"`` counts graphs, each by its majority label.
-
-        Returns
-        -------
-        np.ndarray
-            Float64 array of shape ``[num_classes]``.
+        """Per-class number of training units (cells, or graphs by their majority label), ordered like
+        ``class_names``.
         """
-        if self.class_names is None:
-            raise ValueError("label_counts needs class_names; this is a regression dataset.")
-        per_graph = np.asarray(self._class_counts(), dtype=np.float64).reshape(-1, self.num_classes)
-        if level == "node":
-            return per_graph.sum(axis=0)
-        if level == "graph":
-            return np.bincount(per_graph.argmax(axis=1), minlength=self.num_classes).astype(np.float64)
-        raise ValueError(f"level must be 'node' or 'graph', got {level!r}")
 
 
-class InMemoryGraphDataset(GraphDataset):
-    """A contract dataset over a list of graphs held in memory.
+class InMemoryGraphDataset(PygDataset):
+    """A :class:`ModelDataset` over a list of graphs held in memory.
 
     Parameters
     ----------
     data_list
         One :class:`~torch_geometric.data.Data` per graph. Never mutated.
-    var_names
-        See :class:`GraphDataset`.
-    class_names
-        See :class:`GraphDataset`.
+    var_names, class_names
+        See :class:`ModelDataset`.
     """
 
     def __init__(
@@ -101,7 +61,9 @@ class InMemoryGraphDataset(GraphDataset):
         var_names: Sequence[str],
         class_names: Sequence[str] | None = None,
     ):
-        super().__init__(var_names=var_names, class_names=class_names)
+        super().__init__(root=None)
+        self.var_names = [str(v) for v in var_names]
+        self.class_names = None if class_names is None else [str(c) for c in class_names]
         self.data_list = list(data_list)
         for i, data in enumerate(self.data_list):
             if data.x.shape[1] != self.num_node_features:
@@ -121,5 +83,25 @@ class InMemoryGraphDataset(GraphDataset):
     def get(self, idx: int) -> Data:
         return self.data_list[idx]
 
-    def _class_counts(self) -> np.ndarray:
-        return [data.y.sum(dim=0).double().numpy() for data in self.data_list]
+    # PyG's defaults read data to answer these: ``num_node_features`` loads ``self[0]`` and
+    # ``num_classes`` loads *every* graph. Both are metadata here.
+    @property
+    def num_node_features(self) -> int:
+        return len(self.var_names)
+
+    @property
+    def num_classes(self) -> int:
+        return 0 if self.class_names is None else len(self.class_names)
+
+    def label_counts(self, level: Literal["node", "graph"]) -> np.ndarray:
+        """Per-class number of training units, float64 ``[num_classes]``: ``"node"`` counts cells, ``"graph"``
+        counts graphs, each by its majority label.
+        """
+        if self.class_names is None:
+            raise ValueError("label_counts needs class_names; this is a regression dataset.")
+        per_graph = np.asarray([d.y.sum(dim=0).double().numpy() for d in self.data_list]).reshape(-1, self.num_classes)
+        if level == "node":
+            return per_graph.sum(axis=0)
+        if level == "graph":
+            return np.bincount(per_graph.argmax(axis=1), minlength=self.num_classes).astype(np.float64)
+        raise ValueError(f"level must be 'node' or 'graph', got {level!r}")

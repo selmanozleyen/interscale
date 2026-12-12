@@ -55,7 +55,7 @@ def test_sample_node_mask_masks_at_least_one_cell():
 
 def _items(dm, split, epoch=0):
     """What the datamodule's loader yields for ``split``, unbatched and in order."""
-    dataset = {"train": dm.train_data, "val": dm.val_data}[split]
+    dataset = dm.datasets[split]
     return [dm.mask(data, idx=i, epoch=epoch, split=split) for i, data in enumerate(dataset)]
 
 
@@ -108,7 +108,7 @@ def test_a_new_epoch_redraws_the_gene_mask_without_touching_the_stored_graph(mak
     original = [data.gene_mask for data in _items(dm, "train")]
 
     assert any(not torch.equal(o, d.gene_mask) for o, d in zip(original, _items(dm, "train", epoch=1)))
-    assert all("gene_mask" not in stored for stored in dm.train_data.data_list)
+    assert all("gene_mask" not in stored for stored in dm.datasets["train"].data_list)
 
 
 def test_unmasked_split_gets_no_gene_mask(make_datamodule):

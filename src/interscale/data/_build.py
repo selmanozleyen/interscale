@@ -21,9 +21,8 @@ import os
 import warnings
 from pathlib import Path
 
+import annchain_anndata
 import numpy as np
-import pandas as pd
-import scipy.sparse as sp
 from annchain import InputPaths, Plan
 from annchain_anndata import add_mask, memory_size, select
 from anndata import AnnData
@@ -33,34 +32,11 @@ from torch.utils.data import ConcatDataset
 from torch_geometric.data import Data
 from yacs.config import CfgNode as CN
 
-from ._neighbors import check_coord_type, spatial_graph
-
-#: The ``obsp`` matrix holding the graphs in a store.
-EDGES = "spatial_connectivities"
+#: The key of the graphs in a store: ``obsp["spatial_connectivities"]`` and ``["spatial_distances"]``.
+STORE_KEY = "spatial"
 #: The obs column marking cells with expression.
 EXPRESSED = "interscale_expressed"
 _X_FIELD = ("layers", None)
-_NONZERO_MASK_STEP = {
-    "step": "anndata:add_mask", "inputs": {"adata": "adata"}, "use": _X_FIELD, "out": ["obs", EXPRESSED],
-}  # fmt: skip
-
-
-def _edges(keys) -> dict[str, str]:
-    """The ``obsp`` matrix of each sample key's graphs in memory, where one AnnData holds every key's."""
-    return {key: f"{key}_connectivities" for key in keys}
-
-
-def _neighbors_kwargs(cfg: CN) -> dict:
-    return {k: v for k, v in dict(cfg.dataset.spatial_neigbors_kwargs).items() if k != "library_key"}
-
-
-def _embeddings_key(cfg: CN) -> str | None:
-    precomputed = cfg.model.global_component.get("parameters", CN()).get("type_gex_embedding") == "Precomputed"
-    return cfg.model.global_component.get("latent_obsm_key") if precomputed else None
-
-
-def _label_key(cfg: CN) -> str | None:
-    return cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
 
 
 def _x_field(cfg: CN) -> tuple:
@@ -71,19 +47,21 @@ def _x_field(cfg: CN) -> tuple:
 def _fields(cfg: CN) -> tuple:
     """``(x, extra)``: the node features and further per-cell arrays the model reads."""
     x = A.from_json(list(_x_field(cfg)))
-    embeddings = _embeddings_key(cfg)
-    return x, {} if embeddings is None else {"embeddings": A.obsm[embeddings]}
+    if cfg.model.global_component.get("parameters", CN()).get("type_gex_embedding") != "Precomputed":
+        return x, {}
+    return x, {"embeddings": A.obsm[cfg.model.global_component.get("latent_obsm_key")]}
 
 
 def _datasets(sources: dict, cfg: CN, edges: dict[str, str]) -> list:
     """``[train, val(, test)]``: per split, the graphs of every sample key (``sources[key]``: AnnData or store)."""
     x, extra = _fields(cfg)
     split_key = cfg.dataset.split_key
+    label = cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
     out = []
     for split in ["train", "val", "test"]:
         per_key = [
             GraphDataset(
-                source, by=[split_key, key], x=x, y=_label_key(cfg), extra=extra,
+                source, by=[split_key, key], x=x, y=label, extra=extra,
                 split=split, split_key=split_key, edges=edges[key],
             )
             for key, source in sources.items()
@@ -124,11 +102,13 @@ def _load_step(backed: tuple = ()) -> dict:
 
 
 def _neighbors(cfg: CN) -> tuple[str, dict]:
-    """The squidpy step for ``cfg.dataset.spatial_neigbors_kwargs`` and its parameters, the mode picked as
-    :func:`spatial_graph` picks it: Delaunay if ``delaunay``, else radius if ``radius`` is set, else kNN.
+    """The squidpy step for ``cfg.dataset.spatial_neigbors_kwargs`` and its parameters, the mode picked as the
+    deprecated ``sq.gr.spatial_neighbors(coord_type="generic")`` picked it: Delaunay if ``delaunay``, else radius if
+    ``radius`` is set (``n_neighs`` is then ignored), else kNN.
     """
     kwargs = dict(cfg.dataset.spatial_neigbors_kwargs)
-    check_coord_type(kwargs.pop("coord_type", None))
+    if (coord_type := kwargs.pop("coord_type", None)) not in (None, "generic"):
+        raise ValueError(f"coord_type={coord_type!r}: only generic coordinates are supported.")
     kwargs.pop("library_key", None)  # the libraries are the graphs
     delaunay, radius, n_neighs = kwargs.pop("delaunay", False), kwargs.pop("radius", None), kwargs.pop("n_neighs", 6)
     if delaunay:
@@ -136,6 +116,17 @@ def _neighbors(cfg: CN) -> tuple[str, dict]:
     if radius is not None:
         return "squidpy:add_spatial_neighbors_radius", {"radius": radius, **kwargs}
     return "squidpy:add_spatial_neighbors_knn", {"n_neighs": n_neighs, **kwargs}
+
+
+def _add_spatial_neighbors(adata: AnnData, cfg: CN, *, key: str = STORE_KEY, library: list | None = None) -> None:
+    """Write ``obsp[f"{key}_connectivities"]`` and ``_distances`` (replacing any there): :func:`_neighbors`'s step,
+    one graph per combination of the ``library`` obs columns (``[["obs", column], ...]``) or one over every cell.
+    """
+    for kind in ("connectivities", "distances"):
+        adata.obsp.pop(f"{key}_{kind}", None)
+    step, params = _neighbors(cfg)
+    builder = getattr(annchain_anndata, step.removeprefix("squidpy:"))
+    builder(adata, use=["obsm", "spatial"], key=key, library=library or [], mask_obs=None, **params)
 
 
 def _chain(
@@ -150,7 +141,7 @@ def _chain(
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if expressed_only else None
-    graph = key if target is None else "spatial"  # a store holds one key: obsp["spatial_connectivities"]
+    graph = key if target is None else STORE_KEY  # a store holds one key's graphs
     step, params = _neighbors(cfg)
     neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **params}
     sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
@@ -176,7 +167,7 @@ def load_training_adata(cfg: CN) -> AnnData:
 
         node_fraction, overflow_fraction = cfg.dataset.segmentation_robustness
         print(f"Applying segmentation noise: node fraction {node_fraction}, overflow fraction {overflow_fraction}")
-        spatial_graph(adata, **_neighbors_kwargs(cfg))
+        _add_spatial_neighbors(adata, cfg)
         adata = apply_segmentation_noise(adata, node_fraction, overflow_fraction)
     return adata
 
@@ -197,7 +188,7 @@ def _sorted_datasets(adata: AnnData, cfg: CN, *, expressed_only: bool) -> list:
         for kind in ("connectivities", "distances"):  # annchain refuses to overwrite; rebuilding replaces them
             adata.obsp.pop(f"{key}_{kind}", None)
         sources[key] = Plan({"adata": adata}, _chain(cfg, key, expressed_only=expressed_only)).run()["sorted"]
-    return _datasets(sources, cfg, _edges(keys))
+    return _datasets(sources, cfg, {key: f"{key}_connectivities" for key in keys})
 
 
 def write_graph_stores(
@@ -219,10 +210,16 @@ def write_graph_stores(
     if not isinstance(source, AnnData):
         for key in keys:
             steps = _chain(cfg, key, path / f"{key}.zarr", expressed_only=True, overwrite=overwrite)
-            Plan({"source": InputPaths(source)}, [_load_step(backed), _NONZERO_MASK_STEP, *steps]).run()
+            mask = {
+                "step": "anndata:add_mask",
+                "inputs": {"adata": "adata"},
+                "use": _X_FIELD,
+                "out": ["obs", EXPRESSED],
+            }
+            Plan({"source": InputPaths(source)}, [_load_step(backed), mask, *steps]).run()
         return path
-    # every store's graphs are obsp["spatial_*"] of ``source``: its own are set aside while each key's are built
-    graphs = ["spatial_connectivities", "spatial_distances"]
+    # every store's graphs are STORE_KEY's of ``source``: its own are set aside while each key's are built
+    graphs = [f"{STORE_KEY}_connectivities", f"{STORE_KEY}_distances"]
     saved = {k: source.obsp.pop(k) for k in graphs if k in source.obsp}
     try:
         for key in keys:
@@ -249,20 +246,6 @@ def _spill_dir(cfg: CN) -> Path:
     return Path(cfg.dataset.spill_path) / f"{source.stem}-{digest}"
 
 
-def _connectivities(adata: AnnData, groups: pd.Series, cfg: CN) -> sp.csr_matrix:
-    """``n_obs x n_obs`` neighbours that never cross values of ``groups`` (one value per row of ``adata``).
-
-    One squidpy call with the groups as libraries, the same graphs as building each group alone. Rows whose group
-    is missing get no neighbours, and unused categories are ignored. ``adata`` is not changed.
-    """
-    keep = np.flatnonzero(groups.notna().to_numpy())
-    libraries = pd.Categorical(groups.iloc[keep].astype(str))
-    part = AnnData(obs=pd.DataFrame({"library": libraries}), obsm={"spatial": np.asarray(adata.obsm["spatial"])[keep]})
-    conn = sp.coo_matrix(spatial_graph(part, library_key="library", copy=True, **_neighbors_kwargs(cfg))[0])
-    n = adata.n_obs
-    return sp.csr_matrix((conn.data, (keep[conn.row], keep[conn.col])), shape=(n, n))
-
-
 def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
     """``(rows, graph)`` for every value of the first sample key, for ``get_model_output``.
 
@@ -272,14 +255,14 @@ def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
     is left in ``adata``.
     """
     key = cfg.dataset.sample_key[0]
-    edges = f"_{key}_connectivities"
-    adata.obsp[edges] = _connectivities(adata, adata.obs[key], cfg)
     try:
+        _add_spatial_neighbors(adata, cfg, key=f"_{key}", library=[["obs", key]])
         x, extra = _fields(cfg)
-        dataset = GraphDataset(adata, by=key, x=x, extra=extra, edges=edges)
+        dataset = GraphDataset(adata, by=key, x=x, extra=extra, edges=f"_{key}_connectivities")
         graphs = [dataset[i] for i in range(len(dataset))]
     finally:
-        del adata.obsp[edges]
+        for kind in ("connectivities", "distances"):
+            adata.obsp.pop(f"_{key}_{kind}", None)
     rows = graph_rows(adata.obs, [key])[1]  # the order GraphDataset numbers its graphs in
     return list(zip(rows, graphs, strict=True))
 
@@ -295,7 +278,7 @@ def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
     sources = {key: path / f"{key}.zarr" for key in cfg.dataset.sample_key}
     if missing := [str(p) for p in sources.values() if not p.exists()]:
         raise FileNotFoundError(f"no graph store {missing}: write_graph_stores writes one per sample key.")
-    return _datasets(sources, cfg, dict.fromkeys(sources, EDGES))
+    return _datasets(sources, cfg, dict.fromkeys(sources, f"{STORE_KEY}_connectivities"))
 
 
 def load_graph_datasets(cfg: CN) -> list:

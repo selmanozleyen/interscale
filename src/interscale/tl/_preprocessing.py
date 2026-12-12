@@ -42,13 +42,11 @@ def get_average_local_and_global_size(
 
     ## Local: avg direct-neighbor count * n_layers
     if "spatial_connectivities" not in adata.obsp:
-        kwargs = dict(cfg.dataset.spatial_neigbors_kwargs)
-        # library_key is only filled in by prepare_geome_dataset, so pick the first sample key here
-        kwargs["library_key"] = kwargs.get("library_key") or cfg.dataset.sample_key[0]
-        adata.obs[kwargs["library_key"]] = adata.obs[kwargs["library_key"]].astype("category")
-        from interscale.data._neighbors import spatial_graph  # here: interscale.data imports interscale.tl
+        from interscale.data._build import _add_spatial_neighbors  # here: interscale.data imports interscale.tl
 
-        spatial_graph(adata, **kwargs)
+        # library_key is only filled in by prepare_geome_dataset, so pick the first sample key here
+        library = cfg.dataset.spatial_neigbors_kwargs.get("library_key") or cfg.dataset.sample_key[0]
+        _add_spatial_neighbors(adata, cfg, library=[["obs", library]])
     n_layers = cfg.model.local_component.parameters.num_layers
     conn = adata.obsp["spatial_connectivities"].tocsr()
     local_cells = conn.getnnz(axis=1).mean() * n_layers

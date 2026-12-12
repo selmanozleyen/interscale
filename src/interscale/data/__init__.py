@@ -8,14 +8,14 @@ from ._build import (
     write_graph_stores,
 )
 from ._datamodule import GraphDataModule, Mask
-from ._graph_dataset import GraphDataset, InMemoryGraphDataset
+from ._graph_dataset import InMemoryGraphDataset, ModelDataset
 
 __all__ = [
     "ConcatGraphDataset",
     "GraphDataModule",
-    "GraphDataset",
     "InMemoryGraphDataset",
     "Mask",
+    "ModelDataset",
     "build_graph_datasets",
     "inference_graphs",
     "load_graph_datasets",

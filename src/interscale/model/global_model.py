@@ -4,7 +4,7 @@ import torch
 from anndata import AnnData
 from yacs.config import CfgNode as CN
 
-from interscale.data import GraphDataset
+from interscale.data import ModelDataset
 from interscale.model.base._base_model import BaseModel
 from interscale.module.base import GlobalModule
 from interscale.train._training import NodeMaskingTrainingPlan
@@ -17,7 +17,7 @@ class GlobalModel(NodeMaskingTrainingPlan, BaseModel):
 
     def __init__(
         self,
-        dataset: GraphDataset,
+        dataset: ModelDataset,
         cfg: CN,
     ):
         super().__init__(dataset, cfg)

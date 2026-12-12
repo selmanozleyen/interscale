@@ -121,7 +121,7 @@ class NodeMaskingTrainingPlan:
 
         # TODO: change steps per epoch to be based on datamodule
         # steps_per_epoch = math.ceil(len(train_ds) / cfg.dataset.batch_size)
-        steps_per_epoch = math.ceil(len(datamodule.train_data) / self.batch_size)
+        steps_per_epoch = math.ceil(len(datamodule.datasets["train"]) / self.batch_size)
         print("Steps per epoch", steps_per_epoch)
         lr_monitor = LearningRateMonitor(logging_interval="epoch")
         self.history_ = MetricsHistory()

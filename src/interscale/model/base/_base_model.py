@@ -8,7 +8,7 @@ import torch
 from anndata import AnnData
 from yacs.config import CfgNode as CN
 
-from interscale.data import GraphDataset, inference_graphs
+from interscale.data import ModelDataset, inference_graphs
 from interscale.tl.utils import get_model_filename_prefix
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ _CKPT_ATTRS = ("var_names", "class_names")
 class BaseModel(ABC):
     """Abstract class for InterScale models.
 
-    A model is built from a :class:`~interscale.data.GraphDataset` -- normally the training
+    A model is built from a :class:`~interscale.data.ModelDataset` -- normally the training
     split -- and reads only metadata from it: the feature width, the class names and, for
     ``WeightedCE``, the per-class training counts. It holds no reference to the data.
 
@@ -50,7 +50,7 @@ class BaseModel(ABC):
     local_component: bool = False
     global_component: bool = False
 
-    def __init__(self, dataset: GraphDataset, cfg: CN):
+    def __init__(self, dataset: ModelDataset, cfg: CN):
         self._cfg = cfg
 
         self.prediction_task = cfg.dataset.prediction_task
@@ -79,7 +79,7 @@ class BaseModel(ABC):
         if self._cfg.optim.loss == "WeightedCE":
             self.class_weights = self._compute_train_class_weights(dataset)
 
-    def _compute_train_class_weights(self, dataset: GraphDataset) -> torch.Tensor:
+    def _compute_train_class_weights(self, dataset: ModelDataset) -> torch.Tensor:
         """Compute ``"balanced"`` class weights over the training units of ``dataset``.
 
         A unit is a cell for ``prediction_level == "node"`` and a graph -- counted by its majority
@@ -249,7 +249,7 @@ class BaseModel(ABC):
     def load(
         cls,
         dir_path: str,
-        dataset: GraphDataset,
+        dataset: ModelDataset,
         cfg: CN,
         model_name: str | None = None,
         local_component: bool | None = None,

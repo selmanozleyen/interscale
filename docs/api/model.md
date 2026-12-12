@@ -42,7 +42,7 @@ Both are prepared by one [annchain](https://github.com/theislab/annchain) chain 
     :nosignatures:
     :toctree: generated
 
-    data.GraphDataset
+    data.ModelDataset
     data.InMemoryGraphDataset
     data.ConcatGraphDataset
     data.load_training_adata
