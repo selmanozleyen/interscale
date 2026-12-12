@@ -123,7 +123,7 @@ sources.geome = { path = "../geome", editable = true }
 # The steps InterScale's preprocessing chain needs (add_mask without values, squidpy:add_spatial_neighbors_*, sort into
 # a target) are in theislab/annchain-anndata#8 and #9, not on PyPI yet: the head of #11, stacked on them. Back to a
 # version bound once released.
-sources.annchain-anndata = { git = "https://github.com/theislab/annchain-anndata", rev = "b62700a" }
+sources.annchain-anndata = { git = "https://github.com/theislab/annchain-anndata", rev = "8fbd766" }
 
 [tool.ruff]
 line-length = 120
