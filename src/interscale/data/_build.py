@@ -43,36 +43,35 @@ def _x_field(cfg: CN) -> tuple:
     return _X_FIELD if cfg.dataset.layer_key is None else ("layers", cfg.dataset.layer_key)
 
 
-def _fields(cfg: CN) -> tuple:
-    """``(x, extra)``: the node features and further per-cell arrays the model reads."""
-    x = A.from_json(list(_x_field(cfg)))
+def _fields(cfg: CN) -> tuple[list, dict[str, list]]:
+    """``(x, extra)``: the node features and further per-cell arrays the model reads, as fields (``["obsm", k]``)."""
+    x = list(_x_field(cfg))
     if cfg.model.global_component.get("parameters", CN()).get("type_gex_embedding") != "Precomputed":
         return x, {}
-    return x, {"embeddings": A.obsm[cfg.model.global_component.get("latent_obsm_key")]}
+    return x, {"embeddings": ["obsm", cfg.model.global_component.get("latent_obsm_key")]}
 
 
-def _datasets(sources: dict[str, AnnData], cfg: CN, edges: dict[str, str] | None = None) -> list:
-    """``[train, val(, test)]``: per split, the graphs of every sample key's sorted AnnData (in memory or backed), with
-    ``edges[key]``, by default ``obsp["spatial_connectivities"]``.
+def _graphs(cfg: CN, key: str, graph: str = STORE_KEY) -> dict:
+    """The step from sample key ``key``'s sorted cells (``sorted``) to its graphs: ``train``, ``val`` and ``test``
+    (None without test cells), geome datasets with the edges ``obsp[f"{graph}_connectivities"]``.
     """
-    if edges is None:
-        edges = dict.fromkeys(sources, f"{STORE_KEY}_connectivities")
     x, extra = _fields(cfg)
-    split_key = cfg.dataset.split_key
-    label = cfg.dataset.prediction_obs if "classification" in cfg.dataset.prediction_task else None
-    out = []
-    for split in ["train", "val", "test"]:
-        per_key = [
-            GraphDataset(
-                source, by=[split_key, key], x=x, y=label, extra=extra,
-                split=split, split_key=split_key, edges=edges[key],
-            )
-            for key, source in sources.items()
-        ]  # fmt: skip
-        if split == "test" and not any(len(d) for d in per_key):
+    y = ["obs", cfg.dataset.prediction_obs] if "classification" in cfg.dataset.prediction_task else None
+    by, split_key = [["obs", key]], ["obs", cfg.dataset.split_key]
+    edges = ["obsp", f"{graph}_connectivities"]
+    return {"step": "geome:graph_datasets", "inputs": {"adata": "sorted"}, "by": by, "split_key": split_key,
+            "x": x, "edges": edges, "y": y, "extra": extra}  # fmt: skip
+
+
+def _per_split(outs: list[dict]) -> list:
+    """``[train, val(, test)]`` of :func:`_graphs`' outputs for every sample key, each split's concatenated."""
+    datasets = []
+    for split in ("train", "val", "test"):
+        per_key = [out[split] for out in outs if out[split] is not None]
+        if split == "test" and len(per_key) == 0:
             break
-        out.append(per_key[0] if len(per_key) == 1 else ConcatGraphDataset(per_key))
-    return out
+        datasets.append(per_key[0] if len(per_key) == 1 else ConcatGraphDataset(per_key))
+    return datasets
 
 
 class ConcatGraphDataset(ConcatDataset):
@@ -180,13 +179,13 @@ def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
     Per sample key, :func:`_chain` adds that key's graphs to ``adata`` (``obsp[f"{key}_connectivities"]`` and
     ``_distances``, replacing any there) and sorts a copy of the cells: 1 + n_keys copies at the peak.
     """
-    keys = cfg.dataset.sample_key
-    sources = {}
-    for key in keys:
+    outs = []
+    for key in cfg.dataset.sample_key:
         for kind in ("connectivities", "distances"):  # annchain refuses to overwrite; rebuilding replaces them
             adata.obsp.pop(f"{key}_{kind}", None)
-        sources[key] = Plan({"adata": adata}, _chain(cfg, key, expressed_only=False, graph=key)).run()["sorted"]
-    return _datasets(sources, cfg, {key: f"{key}_connectivities" for key in keys})
+        steps = [*_chain(cfg, key, expressed_only=False, graph=key), _graphs(cfg, key, graph=key)]
+        outs.append(Plan({"adata": adata}, steps).run())
+    return _per_split(outs)
 
 
 def _prepare(source: str | os.PathLike, cfg: CN, key: str, store: Path | None = None, **kw) -> list[dict]:
@@ -204,16 +203,18 @@ def _prepare(source: str | os.PathLike, cfg: CN, key: str, store: Path | None = 
 
 
 def _load_store(cfg: CN) -> dict:
-    """The step reading a graph store as :func:`_prepare` leaves it: obs, and the arrays the graphs read, backed."""
+    """The step reading a graph store as :func:`_prepare` leaves it (``sorted``): obs, and the arrays the graphs read,
+    backed.
+    """
     x, extra = _fields(cfg)
-    arrays = [A.to_json(x), ["obsp", f"{STORE_KEY}_connectivities"], *(A.to_json(ref) for ref in extra.values())]
-    return {"step": "anndata:load", "inputs": {"source": "source"}, "fields": [["obs"], *arrays], "backed": arrays}
+    arrays = [x, ["obsp", f"{STORE_KEY}_connectivities"], *extra.values()]
+    load = {"step": "anndata:load", "inputs": {"source": "source"}, "outputs": {"adata": "sorted"}}
+    return {**load, "fields": [["obs"], *arrays], "backed": arrays}
 
 
-def _run(source: str | os.PathLike, steps: list[dict]) -> AnnData:
-    """The AnnData the last of ``steps`` gives, run on the stored AnnData ``source``."""
-    (adata,) = Plan({"source": InputPaths(source)}, steps).run().values()
-    return adata
+def _run(source: str | os.PathLike, steps: list[dict]) -> dict:
+    """The outputs of the last of ``steps``, run on the stored AnnData ``source``."""
+    return Plan({"source": InputPaths(source)}, steps).run()
 
 
 def write_graph_stores(
@@ -263,7 +264,8 @@ def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
     try:
         _add_spatial_neighbors(adata, cfg, key=f"_{key}", library=[["obs", key]])
         x, extra = _fields(cfg)
-        dataset = GraphDataset(adata, by=key, x=x, extra=extra, edges=f"_{key}_connectivities")
+        extra = {attr: A.from_json(f) for attr, f in extra.items()}
+        dataset = GraphDataset(adata, by=key, x=A.from_json(x), extra=extra, edges=f"_{key}_connectivities")
         graphs = [dataset[i] for i in range(len(dataset))]
     finally:
         for kind in ("connectivities", "distances"):
@@ -282,14 +284,14 @@ def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
     path, keys = Path(path), cfg.dataset.sample_key
     if missing := [str(path / f"{key}.zarr") for key in keys if not (path / f"{key}.zarr").exists()]:
         raise FileNotFoundError(f"no graph store {missing}: write_graph_stores writes one per sample key.")
-    return _datasets({key: _run(path / f"{key}.zarr", [_load_store(cfg)]) for key in keys}, cfg)
+    return _per_split([_run(path / f"{key}.zarr", [_load_store(cfg), _graphs(cfg, key)]) for key in keys])
 
 
 def load_graph_datasets(cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of a run.
 
-    From the stores in ``cfg.dataset.graph_store`` if set. Else one plan per sample key, whose AnnData, in memory or
-    backed, is wrapped as graphs (:func:`_datasets`):
+    From the stores in ``cfg.dataset.graph_store`` if set. Else one plan per sample key, ending in the graphs of its
+    AnnData, in memory or backed (:func:`_graphs`, geome's ``geome:graph_datasets`` step):
 
     - in memory: :func:`_prepare` on ``cfg.dataset.h5ad_data``;
     - into a store, if that would take more than ``cfg.dataset.budget_before_spill`` (a size such as ``"16 GiB"``:
@@ -312,12 +314,12 @@ def load_graph_datasets(cfg: CN) -> list:
         else:
             spill = Path(cfg.dataset.spill_path)
             print(f"{source} needs {need / 2**30:.1f} GiB in memory: graph stores in {spill}")
-    sources = {}
+    outs = []
     for key in keys:
         store = None if spill is None else spill / f"{key}.zarr"
         if store is not None and store.exists():
             print(f"Reading {store} as it is (delete it to write it again)")
-            sources[key] = _run(store, [_load_store(cfg)])
+            outs.append(_run(store, [_load_store(cfg), _graphs(cfg, key)]))
         else:
-            sources[key] = _run(source, _prepare(source, cfg, key, store))
-    return _datasets(sources, cfg)
+            outs.append(_run(source, [*_prepare(source, cfg, key, store), _graphs(cfg, key)]))
+    return _per_split(outs)
