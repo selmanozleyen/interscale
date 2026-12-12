@@ -120,9 +120,9 @@ sources.squidpy = { git = "https://github.com/scverse/squidpy", branch = "main" 
 # PyPI yet: a sibling checkout of that branch. Back to a version bound once released.
 sources.geome = { path = "../geome", editable = true }
 # The steps InterScale's preprocessing chain needs (add_mask without values, squidpy:add_spatial_neighbors_*, sort into
-# a target) are in theislab/annchain-anndata#8 and #9, not on PyPI yet: #9's head, which has #8. Back to a version bound
-# once released.
-sources.annchain-anndata = { git = "https://github.com/theislab/annchain-anndata", rev = "f59fcfd" }
+# a target) are in theislab/annchain-anndata#8 and #9, not on PyPI yet: the head of #11, stacked on them. Back to a
+# version bound once released.
+sources.annchain-anndata = { git = "https://github.com/theislab/annchain-anndata", rev = "b62700a" }
 
 [tool.ruff]
 line-length = 120
