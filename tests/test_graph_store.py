@@ -1,11 +1,14 @@
 """Training datasets in memory and from graph stores, both prepared by InterScale's annchain chain."""
 
+import warnings
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
 import torch
 import zarr
 from annchain import PlanError
+from annchain_anndata import memory_size
 
 from interscale.data import (
     ConcatGraphDataset,
@@ -135,7 +138,7 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
     getattr(adata, f"write_{suffix[1:]}")(source := tmp_path / f"in{suffix}")
     extra = ["dataset.h5ad_data", str(source)]
     if spill:
-        extra += ["dataset.budget_before_spill", 0.0, "dataset.spill_path", str(tmp_path / "s")]
+        extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
     cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
     calls = []
     write = _build.write_graph_stores
@@ -154,10 +157,21 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
 
 def test_above_the_budget_without_spill_path_it_warns_and_loads(make_cfg, make_spatial_adata, tmp_path):
     make_spatial_adata().write_h5ad(tmp_path / "in.h5ad")
-    cfg = make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad"), "dataset.budget_before_spill", 0.0])
+    cfg = make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad"), "dataset.budget_before_spill", "0 B"])
     with pytest.warns(UserWarning, match=r"> dataset.budget_before_spill; set dataset.spill_path"):
         datasets = load_graph_datasets(cfg)
     assert len(datasets[0]) > 0
+
+
+@pytest.mark.parametrize(("factor", "spills"), [(0.99, True), (1.01, False)])
+def test_the_budget_is_a_size_with_units(make_cfg, make_spatial_adata, tmp_path, factor, spills):
+    make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
+    budget = f"{memory_size(source) * 2 * factor / 1024} KiB"  # the data and a sorted copy for the one sample key
+    cfg = make_cfg(extra=["dataset.h5ad_data", str(source), "dataset.budget_before_spill", budget])
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always", UserWarning)
+        load_graph_datasets(cfg)
+    assert any("> dataset.budget_before_spill" in str(w.message) for w in record) is spills
 
 
 def test_graphs_can_be_rebuilt_on_the_same_anndata(make_cfg, make_spatial_adata):

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import annchain_anndata
 import numpy as np
+import pint
 from annchain import InputPaths, Plan
 from annchain_anndata import add_mask, memory_size, select
 from anndata import AnnData
@@ -285,7 +286,7 @@ def load_graph_datasets(cfg: CN) -> list:
     """The ``[train, val(, test)]`` datasets of a run.
 
     From the stores in ``cfg.dataset.graph_store`` if set. Else ``cfg.dataset.h5ad_data`` is prepared in memory,
-    unless that takes more than ``cfg.dataset.budget_before_spill`` (the data, and a sorted copy per sample key): then
+    unless that takes more than ``cfg.dataset.budget_before_spill`` (a size such as ``"16 GiB"``; the data, and a sorted copy per sample key): then
     it is sorted into stores under ``cfg.dataset.spill_path`` (:func:`write_graph_stores`; reused while the source
     and the graph settings are unchanged) and training reads them, or, with no ``spill_path``, it is loaded anyway,
     with a warning. From a zarr source X and the features are streamed into the stores; an ``.h5ad`` is read whole.
@@ -297,9 +298,9 @@ def load_graph_datasets(cfg: CN) -> list:
         return open_graph_stores(cfg.dataset.graph_store, cfg)
     if cfg.dataset.segmentation_robustness is not None:
         return build_graph_datasets(load_training_adata(cfg), cfg)
-    source, limit = cfg.dataset.h5ad_data, cfg.dataset.budget_before_spill
+    source, limit = cfg.dataset.h5ad_data, pint.Quantity(cfg.dataset.budget_before_spill).to("B").magnitude
     keys = cfg.dataset.sample_key
-    if (need := memory_size(source) * (1 + len(keys))) > limit * 2**30:
+    if (need := memory_size(source) * (1 + len(keys))) > limit:
         if cfg.dataset.spill_path is not None:
             spill = _spill_dir(cfg)
             if not (spill / "complete").exists():

@@ -33,6 +33,7 @@ dependencies = [
   # No floor on numpy/scipy: `requires-python` already rules out old versions
   "numpy",
   "pandas",
+  "pint",
   "scanpy",
   "scikit-learn",
   "scipy",
