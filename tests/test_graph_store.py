@@ -132,17 +132,17 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
         extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
     cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
     calls = []
-    write = _build.write_graph_stores
-    monkeypatch.setattr(_build, "write_graph_stores", lambda *a, **k: calls.append(k) or write(*a, **k))
+    sort = _build._sort_stored
+    monkeypatch.setattr(_build, "_sort_stored", lambda *a, **k: calls.append(k) or sort(*a, **k))
 
     datasets = load_graph_datasets(cfg)
 
     _assert_same_graphs(datasets, prepare_geome_dataset(expressed, cfg)[0])
     if spill:
-        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ())}]
+        assert calls == [{"backed": ((("layers", None),) if suffix == ".zarr" else ())}] * 2  # one per sample key
         assert sorted(p.name for p in (tmp_path / "s").iterdir()) == ["fov.zarr", "sample.zarr"]
         load_graph_datasets(cfg)
-        assert len(calls) == 1  # the stores already there are read
+        assert len(calls) == 2  # the stores already there are read
 
 
 def test_above_the_budget_without_spill_path_it_warns_and_loads(make_cfg, make_spatial_adata, tmp_path):
