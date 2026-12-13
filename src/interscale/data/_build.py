@@ -43,7 +43,7 @@ def _x_field(cfg: CN) -> tuple:
 
 
 def _fields(cfg: CN) -> tuple[list, dict[str, list]]:
-    """``(x, extra)``: the node features and further per-cell arrays the model reads, as fields (``["obsm", k]``)."""
+    """``(x, node_attrs)``: the node features and further per-cell arrays the model reads, as fields (``["obsm", k]``)."""
     x = list(_x_field(cfg))
     if cfg.model.global_component.get("parameters", CN()).get("type_gex_embedding") != "Precomputed":
         return x, {}
@@ -54,12 +54,12 @@ def _graphs(cfg: CN, key: str, graph: str = STORE_KEY) -> dict:
     """The step from sample key ``key``'s sorted cells (``sorted``) to its graphs: ``train``, ``val`` and ``test``
     (None without test cells), geome datasets with the edges ``obsp[f"{graph}_connectivities"]``.
     """
-    x, extra = _fields(cfg)
+    x, node_attrs = _fields(cfg)
     y = ["obs", cfg.dataset.prediction_obs] if "classification" in cfg.dataset.prediction_task else None
     by, split_key = [["obs", key]], ["obs", cfg.dataset.split_key]
     edges = ["obsp", f"{graph}_connectivities"]
     return {"step": "geome:graph_datasets", "inputs": {"adata": "sorted"}, "by": by, "split_key": split_key,
-            "x": x, "edges": edges, "y": y, "extra": extra}  # fmt: skip
+            "x": x, "edges": edges, "y": y, "node_attrs": node_attrs}  # fmt: skip
 
 
 def _per_split(outs: list[dict]) -> list:
@@ -218,8 +218,8 @@ def _load_store(cfg: CN) -> dict:
     """The step reading a graph store as :func:`_prepare` leaves it (``sorted``): obs, and the arrays the graphs read,
     backed.
     """
-    x, extra = _fields(cfg)
-    arrays = [x, ["obsp", f"{STORE_KEY}_connectivities"], *extra.values()]
+    x, node_attrs = _fields(cfg)
+    arrays = [x, ["obsp", f"{STORE_KEY}_connectivities"], *node_attrs.values()]
     load = {"step": "anndata:load", "inputs": {"source": "source"}, "outputs": {"adata": "sorted"}}
     return {**load, "fields": [["obs"], *arrays], "backed": arrays}
 
@@ -275,9 +275,9 @@ def inference_graphs(adata: AnnData, cfg: CN) -> list[tuple[np.ndarray, Data]]:
     key = cfg.dataset.sample_key[0]
     try:
         _add_spatial_neighbors(adata, cfg, key=f"_{key}", library=[["obs", key]])
-        x, extra = _fields(cfg)
-        extra = {attr: A.from_json(f) for attr, f in extra.items()}
-        dataset = GraphDataset(adata, by=key, x=A.from_json(x), extra=extra, edges=f"_{key}_connectivities")
+        x, node_attrs = _fields(cfg)
+        node_attrs = {attr: A.from_json(f) for attr, f in node_attrs.items()}
+        dataset = GraphDataset(adata, by=key, x=A.from_json(x), node_attrs=node_attrs, edges=f"_{key}_connectivities")
         graphs = [dataset[i] for i in range(len(dataset))]
     finally:
         for kind in ("connectivities", "distances"):
