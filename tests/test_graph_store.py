@@ -1,7 +1,6 @@
 """Training datasets in memory and from graph stores, both prepared by InterScale's annchain chain."""
 
 import shutil
-import warnings
 
 import numpy as np
 import pytest
@@ -9,7 +8,6 @@ import scipy.sparse as sp
 import torch
 import yaml
 from annchain import Plan, PlanError
-from annchain_anndata import memory_size
 
 from interscale.data import (
     ConcatGraphDataset,
@@ -128,12 +126,12 @@ def _with_an_empty_cell(make_spatial_adata):
 def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
     make_cfg, make_spatial_adata, tmp_path, monkeypatch, suffix, spill
 ):
-    """The graphs of Ann2Data on the cells with expression; spilled from zarr, X is streamed (backed)."""
+    """The graphs of Ann2Data on the cells with expression; into stores from zarr, X is streamed (backed)."""
     adata, expressed = _with_an_empty_cell(make_spatial_adata)
     getattr(adata, f"write_{suffix[1:]}")(source := tmp_path / f"in{suffix}")
     extra = ["dataset.h5ad_data", str(source)]
     if spill:
-        extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
+        extra += ["dataset.graph_store", str(tmp_path / "s")]
     cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
     loads, plan = [], _build.Plan
     monkeypatch.setattr(_build, "Plan", lambda i, steps: loads.append(steps[0]) or plan(i, steps))
@@ -149,35 +147,15 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
         assert ["fields" in load for load in loads[2:]] == [True] * 2  # the stores already there are opened
 
 
-def test_above_the_budget_without_spill_path_it_warns_and_loads(make_cfg, make_spatial_adata, tmp_path):
-    make_spatial_adata().write_h5ad(tmp_path / "in.h5ad")
-    cfg = make_cfg(extra=["dataset.h5ad_data", str(tmp_path / "in.h5ad"), "dataset.budget_before_spill", "0 B"])
-    with pytest.warns(UserWarning, match=r"> dataset.budget_before_spill; set dataset.spill_path"):
-        datasets = load_graph_datasets(cfg)
-    assert len(datasets[0]) > 0
-
-
-def test_a_store_in_spill_path_is_read_as_it_is_and_says_how_to_rewrite_it(
+def test_a_store_in_graph_store_is_read_as_it_is_and_says_how_to_rewrite_it(
     make_cfg, make_spatial_adata, tmp_path, capsys
 ):
     make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
     (tmp_path / "s" / "sample.zarr").mkdir(parents=True)  # not a store: reading it fails, nothing rewrites it
-    cfg = make_cfg(extra=["dataset.h5ad_data", str(source), "dataset.budget_before_spill", "0 B",
-                          "dataset.spill_path", str(tmp_path / "s")])  # fmt: skip
+    cfg = make_cfg(extra=["dataset.h5ad_data", str(source), "dataset.graph_store", str(tmp_path / "s")])
     with pytest.raises(Exception):  # noqa: B017 (whatever annchain raises on a broken store)
         load_graph_datasets(cfg)
     assert f"Reading {tmp_path / 's' / 'sample.zarr'} as it is (delete it" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(("factor", "spills"), [(0.99, True), (1.01, False)])
-def test_the_budget_is_a_size_with_units(make_cfg, make_spatial_adata, tmp_path, factor, spills):
-    make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
-    budget = f"{memory_size(source) * 2 * factor / 1024} KiB"  # the data and a sorted copy for the one sample key
-    cfg = make_cfg(extra=["dataset.h5ad_data", str(source), "dataset.budget_before_spill", budget])
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter("always", UserWarning)
-        load_graph_datasets(cfg)
-    assert any("> dataset.budget_before_spill" in str(w.message) for w in record) is spills
 
 
 def test_graphs_can_be_rebuilt_on_the_same_anndata(make_cfg, make_spatial_adata):
@@ -224,7 +202,7 @@ def test_segmentation_noise_is_a_step_of_the_plan(make_cfg, make_spatial_adata, 
     make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
     extra = ["dataset.h5ad_data", str(source)]
     if spill:
-        extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
+        extra += ["dataset.graph_store", str(tmp_path / "s")]
     clean = load_graph_datasets(make_cfg(extra=extra))[0]
     noisy = load_graph_datasets(make_cfg(extra=[*extra, "dataset.segmentation_robustness", [0.5, 0.5]]))[0]
     if spill:  # the first run's store is read as it is; noise needs its own
@@ -243,7 +221,7 @@ def test_the_preparation_is_chain_files_of_its_steps(make_cfg, make_spatial_adat
     make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
     extra = ["dataset.h5ad_data", str(source)]
     if spill:
-        extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
+        extra += ["dataset.graph_store", str(tmp_path / "s")]
     cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
     outs = []
     for key, plan in zip(cfg.dataset.sample_key, _build.preparation(cfg), strict=True):
@@ -273,12 +251,6 @@ def test_a_missing_store_raises(make_cfg, make_spatial_adata, tmp_path, present)
         write_graph_stores(make_spatial_adata(), make_cfg(sample_key=present), tmp_path)
     with pytest.raises(FileNotFoundError, match="fov.zarr"):
         open_graph_stores(tmp_path, make_cfg(sample_key=("sample", "fov")))
-
-
-def test_segmentation_noise_needs_the_in_memory_path(make_cfg, tmp_path):
-    cfg = make_cfg(extra=["dataset.graph_store", str(tmp_path), "dataset.segmentation_robustness", [0.1, 0.5]])
-    with pytest.raises(ValueError, match="in-memory path"):
-        load_graph_datasets(cfg)
 
 
 @pytest.mark.parametrize(
