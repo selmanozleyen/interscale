@@ -52,6 +52,7 @@ dependencies = [
 ]
 # https://docs.pypi.org/project_metadata/#project-urls
 urls.Documentation = "https://interscale.readthedocs.io/"
+entry-points."annchain.steps".interscale = "interscale._steps"
 urls.Homepage = "https://github.com/theislab/interscale"
 urls.Source = "https://github.com/theislab/interscale"
 

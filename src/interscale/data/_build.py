@@ -35,6 +35,7 @@ from yacs.config import CfgNode as CN
 STORE_KEY = "spatial"
 #: The obs column marking cells with expression.
 EXPRESSED = "interscale_expressed"
+NOISE_KEY = "interscale_noise"
 _X_FIELD = ("layers", None)
 
 
@@ -134,8 +135,9 @@ def _chain(
     expressed_only: bool,
     graph: str = STORE_KEY,
     overwrite: bool = False,
+    adata: str = "adata",
 ) -> list[dict]:
-    """The annchain steps from an AnnData (``adata``) to sample key ``key``'s graphs, in memory or in ``target``.
+    """The annchain steps from the AnnData named ``adata`` in the plan to sample key ``key``'s graphs, in memory or in ``target``.
 
     Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{graph}_connectivities"]``), then the cells
     are sorted so each value is one contiguous run of rows: in memory, or streamed into the zarr store ``target``
@@ -145,11 +147,11 @@ def _chain(
     mask = ["obs", EXPRESSED] if expressed_only else None
     step, params = _neighbors(cfg)
     neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **params}
-    sort = {"inputs": {"adata": "adata"}, "by": by, "mask": mask}
+    sort = {"inputs": {"adata": adata}, "by": by, "mask": mask}
     if target is not None:
         sort["target"] = {"path": str(target), "overwrite": overwrite}
     return [
-        {"step": step, "inputs": {"adata": "adata"}, **neighbors},
+        {"step": step, "inputs": {"adata": adata}, **neighbors},
         {"step": "anndata:sort", **sort},
     ]
 
@@ -193,13 +195,25 @@ def _prepare(source: str | os.PathLike, cfg: CN, key: str, store: Path | None = 
     expression, :func:`_chain` (neighbours, sort; the cells with no expression dropped), in memory or into ``store``.
     Into a store, a zarr source's features are streamed a block of rows at a time, never read whole.
     """
-    streamed = store is not None and Path(source).is_dir()
+    noise = cfg.dataset.segmentation_robustness
+    streamed = store is not None and Path(source).is_dir() and noise is None  # noise changes X in memory
     backed = [list(f) for f in dict.fromkeys([_X_FIELD, _x_field(cfg)])] if streamed else []
-    return [
+    steps = [
         {"step": "anndata:load", "inputs": {"source": "source"}, "backed": backed},
         {"step": "anndata:add_mask", "inputs": {"adata": "adata"}, "use": _X_FIELD, "out": ["obs", EXPRESSED]},
-        *_chain(cfg, key, store, expressed_only=True, **kw),
     ]
+    if noise is not None:  # over the expressed cells, with one graph over all of them, as load_training_adata
+        step, params = _neighbors(cfg)
+        neighbors = {"use": ["obsm", "spatial"], "key": NOISE_KEY, **params}
+        node_fraction, overflow_fraction = noise
+        steps += [
+            {"step": "anndata:select", "inputs": {"adata": "adata"}, "mask": ["obs", EXPRESSED]},
+            {"step": step, "inputs": {"adata": "selected"}, **neighbors},
+            {"step": "interscale:segmentation_noise", "inputs": {"adata": "selected"},
+             "node_fraction": node_fraction, "overflow_fraction": overflow_fraction,
+             "graph": ["obsp", f"{NOISE_KEY}_connectivities"]},
+        ]  # fmt: skip
+    return [*steps, *_chain(cfg, key, store, expressed_only=True, adata="adata" if noise is None else "noisy", **kw)]
 
 
 def _load_store(cfg: CN) -> dict:
@@ -304,8 +318,6 @@ def load_graph_datasets(cfg: CN) -> list:
             raise ValueError("segmentation_robustness needs the in-memory path: unset dataset.graph_store.")
         print(f"Reading graph stores {cfg.dataset.graph_store} (dataset.h5ad_data is not read)")
         return open_graph_stores(cfg.dataset.graph_store, cfg)
-    if cfg.dataset.segmentation_robustness is not None:
-        return build_graph_datasets(load_training_adata(cfg), cfg)
     source, keys, spill = cfg.dataset.h5ad_data, cfg.dataset.sample_key, None
     if (need := memory_size(source) * (1 + len(keys))) > pint.Quantity(cfg.dataset.budget_before_spill).to("B").m:
         if cfg.dataset.spill_path is None:

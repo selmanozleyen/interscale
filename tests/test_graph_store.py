@@ -216,6 +216,25 @@ def test_load_training_adata_applies_segmentation_noise(make_cfg, make_spatial_a
     assert noisy.shape == clean.shape and not np.array_equal(noisy.X, clean.X)
 
 
+@pytest.mark.parametrize("spill", [False, True], ids=["memory", "spill"])
+def test_segmentation_noise_is_a_step_of_the_plan(make_cfg, make_spatial_adata, tmp_path, spill):
+    """``interscale:segmentation_noise`` (registered by interscale's entry point) changes X, not the graphs."""
+    make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
+    extra = ["dataset.h5ad_data", str(source)]
+    if spill:
+        extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
+    clean = load_graph_datasets(make_cfg(extra=extra))[0]
+    noisy = load_graph_datasets(make_cfg(extra=[*extra, "dataset.segmentation_robustness", [0.5, 0.5]]))[0]
+    if spill:  # the first run's store is read as it is; noise needs its own
+        noisy = load_graph_datasets(
+            make_cfg(extra=[*extra[:-1], str(tmp_path / "n"), "dataset.segmentation_robustness", [0.5, 0.5]])
+        )[0]
+    assert len(noisy) == len(clean)
+    pairs = [(noisy[i], clean[i]) for i in range(len(clean))]
+    assert all(torch.equal(n.edge_index, c.edge_index) for n, c in pairs)
+    assert not all(torch.equal(n.x, c.x) for n, c in pairs)
+
+
 def test_only_generic_coordinates_are_supported(make_cfg, make_spatial_adata):
     cfg = make_cfg(extra=["dataset.spatial_neigbors_kwargs.coord_type", "grid"])
     with pytest.raises(ValueError, match="only generic coordinates"):
