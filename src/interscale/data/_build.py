@@ -302,10 +302,22 @@ def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
 
 
 def load_graph_datasets(cfg: CN) -> list:
-    """The ``[train, val(, test)]`` datasets of a run.
+    """The ``[train, val(, test)]`` datasets of a run: opened from the stores in ``cfg.dataset.graph_store`` if set,
+    else the outputs of :func:`preparation`'s plans, concatenated per split.
+    """
+    if cfg.dataset.graph_store is not None:
+        if cfg.dataset.segmentation_robustness is not None:
+            raise ValueError("segmentation_robustness needs the in-memory path: unset dataset.graph_store.")
+        print(f"Reading graph stores {cfg.dataset.graph_store} (dataset.h5ad_data is not read)")
+        return open_graph_stores(cfg.dataset.graph_store, cfg)
+    return _per_split([plan.run() for plan in preparation(cfg)])
 
-    From the stores in ``cfg.dataset.graph_store`` if set. Else one plan per sample key, ending in the graphs of its
-    AnnData, in memory or backed (:func:`_graphs`, geome's ``geome:graph_datasets`` step):
+
+def preparation(cfg: CN) -> list[Plan]:
+    """The data preparation of a run: one annchain plan per sample key, ending in that key's graphs (:func:`_graphs`,
+    geome's ``geome:graph_datasets``). ``plan.to_yaml(path)`` writes one as a chain file of its steps.
+
+    Which steps, decided here:
 
     - in memory: :func:`_prepare` on ``cfg.dataset.h5ad_data``;
     - into a store, if that would take more than ``cfg.dataset.budget_before_spill`` (a size such as ``"16 GiB"``:
@@ -313,11 +325,6 @@ def load_graph_datasets(cfg: CN) -> list:
       (with no ``spill_path``, in memory anyway, with a warning);
     - a ``<key>.zarr`` already there: :func:`_load_store`, read as it is.
     """
-    if cfg.dataset.graph_store is not None:
-        if cfg.dataset.segmentation_robustness is not None:
-            raise ValueError("segmentation_robustness needs the in-memory path: unset dataset.graph_store.")
-        print(f"Reading graph stores {cfg.dataset.graph_store} (dataset.h5ad_data is not read)")
-        return open_graph_stores(cfg.dataset.graph_store, cfg)
     source, keys, spill = cfg.dataset.h5ad_data, cfg.dataset.sample_key, None
     if (need := memory_size(source) * (1 + len(keys))) > pint.Quantity(cfg.dataset.budget_before_spill).to("B").m:
         if cfg.dataset.spill_path is None:
@@ -326,12 +333,13 @@ def load_graph_datasets(cfg: CN) -> list:
         else:
             spill = Path(cfg.dataset.spill_path)
             print(f"{source} needs {need / 2**30:.1f} GiB in memory: graph stores in {spill}")
-    outs = []
+    plans = []
     for key in keys:
         store = None if spill is None else spill / f"{key}.zarr"
         if store is not None and store.exists():
             print(f"Reading {store} as it is (delete it to write it again)")
-            outs.append(_run(store, [_load_store(cfg), _graphs(cfg, key)]))
+            src, steps = store, [_load_store(cfg)]
         else:
-            outs.append(_run(source, [*_prepare(source, cfg, key, store), _graphs(cfg, key)]))
-    return _per_split(outs)
+            src, steps = source, _prepare(source, cfg, key, store)
+        plans.append(Plan({"source": InputPaths(src)}, [*steps, _graphs(cfg, key)]))
+    return plans

@@ -1,12 +1,14 @@
 """Training datasets in memory and from graph stores, both prepared by InterScale's annchain chain."""
 
+import shutil
 import warnings
 
 import numpy as np
 import pytest
 import scipy.sparse as sp
 import torch
-from annchain import PlanError
+import yaml
+from annchain import Plan, PlanError
 from annchain_anndata import memory_size
 
 from interscale.data import (
@@ -233,6 +235,23 @@ def test_segmentation_noise_is_a_step_of_the_plan(make_cfg, make_spatial_adata, 
     pairs = [(noisy[i], clean[i]) for i in range(len(clean))]
     assert all(torch.equal(n.edge_index, c.edge_index) for n, c in pairs)
     assert not all(torch.equal(n.x, c.x) for n, c in pairs)
+
+
+@pytest.mark.parametrize("spill", [False, True], ids=["memory", "spill"])
+def test_the_preparation_is_chain_files_of_its_steps(make_cfg, make_spatial_adata, tmp_path, spill):
+    """Each sample key's plan as YAML, loaded and run by annchain alone, gives the graphs training gets."""
+    make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
+    extra = ["dataset.h5ad_data", str(source)]
+    if spill:
+        extra += ["dataset.budget_before_spill", "0 B", "dataset.spill_path", str(tmp_path / "s")]
+    cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
+    outs = []
+    for key, plan in zip(cfg.dataset.sample_key, _build.preparation(cfg), strict=True):
+        plan.to_yaml(path := tmp_path / f"{key}.yml")
+        assert [s["step"] for s in yaml.safe_load(path.read_text())["steps"]][-1] == "geome:graph_datasets"
+        outs.append(Plan.load(path).run())
+    shutil.rmtree(tmp_path / "s", ignore_errors=True)  # the reference prepares again
+    _assert_same_graphs(_build._per_split(outs), load_graph_datasets(cfg))
 
 
 def test_only_generic_coordinates_are_supported(make_cfg, make_spatial_adata):
