@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning][].
 ### Deprecated
 
 - `interscale.tl.remove_zero_expression_cells`: use `annchain_anndata.add_mask` without `values`, then `select`.
+- `GraphAnnDataModule`'s `mask_percentage`, `mask_strategy` and `learning_type` are ignored: the training plan
+  draws the masks on each batch, on its device, from `cfg.dataset`. The masks have the same distribution as
+  before (at least one masked cell per graph), but not the same draws.
 
 ### Added
 

@@ -146,6 +146,7 @@ class NodeMaskingTrainingPlan:
             lr_warmup=self._cfg.optim.lr_warmup,
             lr_max_epochs=self._cfg.optim.n_epochs,
             patience_in_steps=steps_per_epoch,
+            mask_seed=self._cfg.optim.seed,
         )
 
         monitor, mode = self._resolve_monitor()

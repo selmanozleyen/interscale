@@ -50,32 +50,6 @@ def test_sample_node_mask_masks_at_least_one_cell():
     assert sample_node_mask(50, pct=0.0).sum() == 1
 
 
-# ------------------------------------------------------------------------------- datamodule
-
-
-def _items(dm, split, epoch=0):
-    """What the datamodule's loader yields for ``split``, unbatched and in order."""
-    dataset = dm.datasets[split]
-    return [dm.mask(data, idx=i, epoch=epoch, split=split) for i, data in enumerate(dataset)]
-
-
-def test_gene_strategy_writes_gene_mask_and_derives_node_mask(make_datamodule):
-    dm = make_datamodule(n_features=6, mask_strategy="gene", mask_percentage=0.4)
-
-    for data in _items(dm, "train"):
-        assert data.gene_mask.shape == data.x.shape
-        # Every cell is a supervision target under gene masking; selectivity moved to the entries.
-        assert torch.equal(data.mask, data.gene_mask.any(dim=1))
-        assert data.mask.all()
-
-
-def test_node_strategy_leaves_no_gene_mask(make_datamodule):
-    dm = make_datamodule(n_features=6, mask_strategy="node", mask_percentage=0.4)
-
-    for data in _items(dm, "train"):
-        assert "gene_mask" not in data
-
-
 def test_a_stale_gene_mask_cannot_hijack_the_node_strategy(make_graph):
     """The strategy is a parameter, so a leftover attribute is simply ignored.
 
@@ -101,31 +75,6 @@ def test_gene_strategy_without_a_gene_mask_fails_loudly(make_graph):
 
     with pytest.raises(AssertionError, match="no gene_mask"):
         apply_mask(data, "gene")
-
-
-def test_a_new_epoch_redraws_the_gene_mask_without_touching_the_stored_graph(make_datamodule):
-    dm = make_datamodule(n_features=6, mask_strategy="gene", mask_percentage=0.4)
-    original = [data.gene_mask for data in _items(dm, "train")]
-
-    assert any(not torch.equal(o, d.gene_mask) for o, d in zip(original, _items(dm, "train", epoch=1)))
-    assert all("gene_mask" not in stored for stored in dm.datasets["train"].data_list)
-
-
-def test_unmasked_split_gets_no_gene_mask(make_datamodule):
-    """Graph-level eval splits pass mask=False and must not be corrupted."""
-    dm = make_datamodule(mask_strategy="gene", learning_type="graph")
-
-    for data in _items(dm, "val"):
-        assert "gene_mask" not in data
-        assert not data.mask.any()
-
-
-def test_invalid_strategy_is_rejected(make_datamodule):
-    with pytest.raises(ValueError, match="mask_strategy"):
-        make_datamodule(mask_strategy="cell")
-
-
-# ----------------------------------------------------------------------------- apply_mask
 
 
 def test_apply_mask_gene_path_blanks_only_the_masked_entries(make_graph):

@@ -12,8 +12,7 @@ Everything else is an ordinary :class:`torch_geometric.data.Dataset`: ``len()`` 
 this (:class:`ModelDataset`) -- :class:`InMemoryGraphDataset`, or :class:`geome.GraphDataset` over an AnnData or
 a zarr store -- can train any InterScale model, which never sees where the graphs came from.
 
-Masking is not part of the contract: :class:`~interscale.data.Mask` draws it per item, as the datamodule's
-``item_transform``.
+Masking is not part of the contract: the training plan draws the masks on each batch, on its device.
 """
 
 from __future__ import annotations

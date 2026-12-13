@@ -10,7 +10,7 @@ from torchmetrics import MetricCollection
 
 from interscale.module.base._base_module import BaseModule
 from interscale.nn import CosineWarmupScheduler
-from interscale.tl.masking import masked_loss
+from interscale.tl.masking import draw_mask, masked_loss
 
 from .losses import BalancedPearsonCorrelationLoss, SCE_EntropyATT_Loss, SCELoss
 
@@ -263,6 +263,9 @@ class TrainingPlan(pl.LightningModule):
         Keyword args to pass to the loss method of the `module`.
         `kl_weight` should not be passed here and is handled automatically.
 
+    mask_seed
+        Seed of the masks: train draws from one generator over the whole run, so every epoch masks
+        anew; val and test restart theirs every epoch, so they mask the same cells each time.
     lr_scheduler: None | Literal["ReduceLROnPlateau", "CosineWarmupScheduler"] = None
         Learning rate scheduler to use. Default is None. CosineWarmupScheduler reduces LR at each step, ReduceLROnPlateau reduces LR with a patience if no improvement is seen.
     """
@@ -284,10 +287,12 @@ class TrainingPlan(pl.LightningModule):
         lr_warmup: int = 0,
         lr_max_epochs: int = 100000,
         patience_in_steps: int = 100000,
+        mask_seed: int = 0,
         **kwargs,
     ):
         super().__init__()
         self.module = module
+        self.mask_seed = mask_seed
         self.prediction_task = prediction_task
         self.prediction_level = prediction_level
         self.loss_type = loss
@@ -502,6 +507,30 @@ class TrainingPlan(pl.LightningModule):
             self.masked_metrics[f"{mode}_masked"].update(y_pred, y_true, entry_mask)
 
         return loss
+
+    def on_train_start(self):
+        self._train_masks = torch.Generator(self.device).manual_seed(self.mask_seed)
+
+    def on_validation_epoch_start(self):
+        self._eval_masks = torch.Generator(self.device).manual_seed(self.mask_seed + 1)
+
+    def on_test_epoch_start(self):
+        self._eval_masks = torch.Generator(self.device).manual_seed(self.mask_seed + 1)
+
+    def on_after_batch_transfer(self, batch, dataloader_idx):
+        """Mask the batch on its device: train always, val/test for node-level learning (the masked
+        cells are the targets); graph-level val/test get an empty mask (masking is train augmentation).
+        """
+        if self.trainer.predicting:
+            return batch
+        if self.trainer.training:
+            generator = self._train_masks
+        elif self.prediction_level == "node":
+            generator = self._eval_masks
+        else:
+            batch.mask = torch.zeros(batch.num_nodes, dtype=torch.bool, device=batch.x.device)
+            return batch
+        return draw_mask(batch, self.module.mask_strategy, self.module.mask_percentage, generator)
 
     def forward(self, *args, **kwargs):
         """Passthrough to the module's forward method."""
