@@ -26,6 +26,9 @@ def get_dataset_cfg(cfg):
     cfg.dataset.split_key = "split"
 
     cfg.dataset.batch_size = 32
+    # Hold every graph on the training GPU and collate batches there (no loader workers, no copy per batch).
+    # Every split must fit in GPU memory next to the model.
+    cfg.dataset.on_device = False
     cfg.dataset.train_size = 0.7
     cfg.dataset.val_size = 0.2
     cfg.dataset.test_size = 0.1

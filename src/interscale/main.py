@@ -87,6 +87,7 @@ def main(cfg, model_type):
         mask_percentage=cfg.dataset.mask_percentage,
         mask_strategy=cfg.dataset.mask_strategy,
         learning_type=cfg.dataset.prediction_level,
+        on_device=cfg.dataset.on_device,
     )
 
     model.train(max_epochs=cfg.optim.n_epochs, datamodule=dm, early_stopping=cfg.optim.early_stopping)

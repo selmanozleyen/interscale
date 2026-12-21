@@ -28,6 +28,7 @@ class GraphAnnDataModule(pl.LightningDataModule):
         mask_percentage: float = 0.5,
         mask_strategy: Literal["node", "gene"] = "node",
         learning_type: Literal["node", "graph"] = "node",
+        on_device: bool = False,
     ):
         """Manages loading and sampling schemes before loading to GPU.
 
@@ -72,6 +73,7 @@ class GraphAnnDataModule(pl.LightningDataModule):
         self.mask_strategy = mask_strategy
         self.mask_percentage = mask_percentage
         self.first_time = True
+        self.on_device = on_device
 
     def _nodewise_setup(self, stage: str | None) -> None:
         """Sets up the data loaders for node-wise learning.
@@ -120,8 +122,23 @@ class GraphAnnDataModule(pl.LightningDataModule):
         if stage not in VALID_STAGE:
             raise ValueError("Stage must be one of %r." % VALID_STAGE)
 
+        if self.on_device and not self.setup_called:
+            self._move_to_trainer_device()
         self._nodewise_setup(stage)
         self.setup_called = True
+
+    def _move_to_trainer_device(self) -> None:
+        """Hold every graph on the trainer's GPU, so batches are collated there: no worker processes, no
+        copy per batch. Needs every split to fit in GPU memory; on a CPU trainer the graphs stay where they are.
+        """
+        device = self.trainer.strategy.root_device if self.trainer is not None else None
+        if device is None or device.type != "cuda":
+            return
+        self.train_data = [data.to(device) for data in self.train_data]
+        self.val_data = [data.to(device) for data in self.val_data]
+        if hasattr(self, "test_data"):
+            self.test_data = [data.to(device) for data in self.test_data]
+        self.num_workers = 0  # worker processes cannot share CUDA tensors
 
     def train_dataloader(self):
         """Returns the training dataloader."""
@@ -156,10 +173,10 @@ class GraphAnnDataModule(pl.LightningDataModule):
         """
         if self.mask_strategy == "gene":
             gene_mask = sample_gene_mask(data.num_nodes, data.x.shape[1], self.mask_percentage)
-            data.gene_mask = gene_mask
-            data.mask = gene_mask.any(dim=1)
+            data.gene_mask = gene_mask.to(data.x.device)
+            data.mask = gene_mask.any(dim=1).to(data.x.device)
         else:
-            data.mask = sample_node_mask(data.num_nodes, self.mask_percentage)
+            data.mask = sample_node_mask(data.num_nodes, self.mask_percentage).to(data.x.device)
 
     def resample_train_mask(self) -> None:
         """Redraws the masked node set for every training graph, in place.
@@ -199,7 +216,7 @@ class GraphAnnDataModule(pl.LightningDataModule):
             if mask:
                 self._assign_random_mask(data)
             else:
-                data.mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+                data.mask = torch.zeros(data.num_nodes, dtype=torch.bool, device=data.x.device)
 
         return DataLoader(
             dataset=data_list,
@@ -207,6 +224,6 @@ class GraphAnnDataModule(pl.LightningDataModule):
             batch_size=self.batch_size,
             num_workers=self.num_workers,
             # Page-locked batches: the copy to the GPU runs at full bus speed and asynchronously.
-            pin_memory=torch.cuda.is_available(),
+            pin_memory=torch.cuda.is_available() and not data_list[0].x.is_cuda,
             **kwargs,
         )

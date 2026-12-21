@@ -217,6 +217,7 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
         mask_percentage=cfg.dataset.mask_percentage,
         mask_strategy=cfg.dataset.mask_strategy,
         learning_type=cfg.dataset.prediction_level,
+        on_device=cfg.dataset.on_device,
     )
     print_memory_usage("After datamodule creation")
 
