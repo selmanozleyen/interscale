@@ -164,7 +164,7 @@ def apply_mask(batched_data: Batch, mask_strategy: str = "node"):
         assert mask_strategy == "node", "mask_strategy='gene' but the batch carries no gene_mask."
         mask = batched_data.mask
         mask_idx = torch.where(mask == 1)[0]  # TODO into 2D array [B, N_batched_nodes]
-        masked_values[mask] = MASK_VALUE
+        masked_values.masked_fill_(mask.bool().unsqueeze(1), MASK_VALUE)  # no host sync, unlike x[mask] = v
         entry_mask = None
     else:
         gene_mask = gene_mask.bool()
@@ -333,12 +333,11 @@ def attn_mask_diagonal(batch: torch.Tensor, index_nodes: list, num_heads: int, d
     Sets the diagonal of the attention mask to -inf.
     """
     max_seq_len = max(len(nodes) for nodes in index_nodes)
-    batch_size = int(batch[-1].item() + 1)
+    batch_size = len(index_nodes)  # graphs in the batch, without reading batch[-1] from the GPU
     attention_mask = torch.zeros(
         (num_heads * batch_size, max_seq_len + 1, max_seq_len + 1), device=device, dtype=torch.float32
     )
     # Set the diagonal to -inf (no self-attention)
-    diag_idx = torch.arange(max_seq_len, device=device)
-    attention_mask[:, diag_idx, diag_idx] = float("-inf")
+    attention_mask.diagonal(dim1=1, dim2=2)[:, :max_seq_len].fill_(float("-inf"))
     # Convert attention_mask to same dtype as src_padding_mask
     return attention_mask

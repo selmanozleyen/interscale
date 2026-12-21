@@ -110,7 +110,7 @@ def _masked_moments(y_pred: torch.Tensor, y_true: torch.Tensor, entry_mask: torc
         "sum_tt": (t_**2).sum(dim=0),
         "sum_pt": (p_ * t_).sum(dim=0),
         "cos_total": cosine.sum(),
-        "n_rows": torch.tensor(float(cosine.numel()), device=y_pred.device),
+        "n_rows": torch.full((), float(cosine.numel()), device=y_pred.device),
     }
     # float64: the variances below are differences of sums, which loses precision in float32
     # once the sums run over a whole epoch of cells.

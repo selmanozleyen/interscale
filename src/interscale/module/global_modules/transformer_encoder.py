@@ -96,6 +96,7 @@ class TransformerNodeEncoderHook(GlobalModule):
             keep_indices=None
             if eval_step
             else keep_indices,  # Add parameter to ensure masked nodes are kept (not during evaluation)
+            num_graphs=getattr(batched_data, "num_graphs", None),
         )
 
         if self.long_range_attention:

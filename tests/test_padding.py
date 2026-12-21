@@ -1,5 +1,6 @@
 """pad_batch must give exactly what the per-graph loop it replaced gave: tensors, lists and gradients."""
 
+import functools
 import random
 
 import pytest
@@ -40,10 +41,11 @@ def _pad_batch_loop(x, batch_idx, max_seq_len, get_mask=False, keep_indices=None
     return padded_x, src_padding_mask, index_nodes, num_nodes, None, max_num_nodes
 
 
+@pytest.mark.parametrize("pass_num_graphs", [False, True])
 @pytest.mark.parametrize("get_mask", [False, True])
 @pytest.mark.parametrize("max_seq_len", [5, 12, 64])
 @pytest.mark.parametrize("seed", range(4))
-def test_matches_the_per_graph_loop(get_mask, max_seq_len, seed):
+def test_matches_the_per_graph_loop(get_mask, max_seq_len, seed, pass_num_graphs):
     g = torch.Generator().manual_seed(seed)
     sizes = torch.randint(1, 20, (7,), generator=g).tolist()  # some above max_seq_len 5 and 12
     batch_idx = torch.repeat_interleave(torch.arange(len(sizes)), torch.tensor(sizes))
@@ -52,7 +54,8 @@ def test_matches_the_per_graph_loop(get_mask, max_seq_len, seed):
     w = torch.randn(max(min(max(sizes), max_seq_len), 1), len(sizes), 4, generator=g)
 
     outs = []
-    for fn in (_pad_batch_loop, pad_batch):
+    num_graphs = {"num_graphs": len(sizes)} if pass_num_graphs else {}
+    for fn in (_pad_batch_loop, functools.partial(pad_batch, **num_graphs)):
         xi = x.clone().requires_grad_(True)
         random.seed(seed)  # oversized graphs subsample with `random`: same draws in the same order
         out = fn(xi, batch_idx, max_seq_len, get_mask=get_mask, keep_indices=keep)

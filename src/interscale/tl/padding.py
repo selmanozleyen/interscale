@@ -37,6 +37,7 @@ def pad_batch(
     max_seq_len: int,
     get_mask: bool = False,
     keep_indices: torch.Tensor = None,
+    num_graphs: int | None = None,
 ):
     """
     Pads the batch to a fixed length because transfmrer can not handle variable-length sequences.
@@ -80,8 +81,11 @@ def pad_batch(
 
     # Node counts per graph with one host sync, instead of a .sum().item() and a boolean-mask
     # index (another sync each) for every graph in the batch.
-    num_batch = int(batch_idx[-1].item() + 1)
-    counts = torch.bincount(batch_idx, minlength=num_batch)
+    # num_graphs (PyG's Batch.num_graphs, a host int) spares reading batch_idx[-1]; scatter_add_ needs no
+    # host sync to size its output, unlike bincount. The .tolist() is the one sync left.
+    num_batch = int(batch_idx[-1].item() + 1) if num_graphs is None else num_graphs
+    counts = torch.zeros(num_batch, dtype=torch.long, device=batch_idx.device)
+    counts.scatter_add_(0, batch_idx, torch.ones_like(batch_idx))
     num_nodes = counts.tolist()
 
     # get max number of nodes in any batch or maximum sequence length
@@ -100,8 +104,11 @@ def pad_batch(
     graph = batch_idx[order]
     starts = torch.cumsum(counts, 0) - counts
     row = torch.arange(batch_idx.numel(), device=batch_idx.device) - starts[graph] + (max_num_nodes - counts[graph])
-    fits = ~oversized[graph]
-    padded_x[row[fits], graph[fits]] = x[order[fits]]
+    if max(num_nodes) <= max_num_nodes:  # nothing oversized (known on the host): no boolean mask, no sync
+        padded_x[row, graph] = x[order]
+    else:
+        fits = ~oversized[graph]
+        padded_x[row[fits], graph[fits]] = x[order[fits]]
 
     masks = [batch_idx.eq(i) for i in range(num_batch)] if get_mask else None
     index_nodes = [list(range(n)) for n in num_nodes]
