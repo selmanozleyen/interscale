@@ -151,19 +151,18 @@ class GlobalModule(BaseModule):
         """
         assert prediction_level == "node", "Node specific retrieval only necessary for node-level prediction."
 
-        nr_batches = int(batch.batch[-1]) + 1
         device = batch.x.device
-
-        batch_sizes = torch.tensor([batch.batch.eq(i).sum().item() for i in range(nr_batches)], device=device)
-        batch_starts = torch.cat([torch.tensor([0], device=device), batch_sizes.cumsum(0)[:-1]])
+        num_nodes = batch.x.shape[0]
 
         # Graph-local kept indices -> batch-global node indices, concatenated in output order.
-        padded_node_idx = torch.cat(
-            [
-                torch.tensor(pad_index_nodes[i], device=device, dtype=torch.long) + batch_starts[i]
-                for i in range(nr_batches)
-            ]
-        )
+        if sum(len(idx) for idx in pad_index_nodes) == num_nodes:
+            # Every graph fit max_seq_len, so every node was kept, in order: no index to build on the host.
+            padded_node_idx = torch.arange(num_nodes, device=device)
+        else:
+            starts = batch.ptr[:-1].tolist()
+            padded_node_idx = torch.tensor(
+                [start + i for start, idx in zip(starts, pad_index_nodes, strict=True) for i in idx], device=device
+            )
 
         if "classification" in prediction_task:
             y_true = batch.y[padded_node_idx]
