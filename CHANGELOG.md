@@ -17,11 +17,20 @@ and this project adheres to [Semantic Versioning][].
   on an AnnData in memory. Per sample key: `anndata:load`, `interscale:expressed`, `squidpy:spatial_neighbors_*`,
   `anndata:sort` (into a graph store with `dataset.graph_store`), `geome:graph_datasets`; then `interscale:data_module`.
   `load_graph_datasets` and `build_graph_datasets` give that module's datasets.
+- Models are built from the data module they train on, `CombinedModel(dm, cfg)` (also `LocalModel`, `GlobalModel`),
+  and `model.train()` trains on it; passing another data module to `train` raises. The model reads its genes, classes
+  and `WeightedCE` counts from `dm.datasets["train"]`, which must be set before Lightning calls `setup()`. Any
+  `LightningDataModule` that does so and gives PyG batches can be used. A model built from a dataset (what `load`
+  does) is for inference. `train` runs the test split when the data module has a test dataset, whatever
+  `dataset.train_size` and `dataset.val_size` say; it used to test whenever they summed to less than 1.
 - On annchain 0.13 and annchain-core 0.11 (PyPI) instead of git pins of annchain and annchain-anndata. annchain dropped
   `anndata:add_mask`, so InterScale has its own `interscale:expressed` step.
 
 ### Deprecated
 
+- `model.train(datamodule=dm)` on a model built from a dataset, `Model(dm.datasets["train"], cfg)`: build it from the
+  data module, `Model(dm, cfg)`, and call `model.train()`. The old call warns, and raises if the data module's genes or
+  classes differ from the model's.
 - `interscale.tl.remove_zero_expression_cells`: use the `interscale:expressed` step, then `anndata:select`.
 - `GraphAnnDataModule`'s `mask_percentage`, `mask_strategy` and `learning_type` are ignored: the training plan
   draws the masks on each batch, on its device, from `cfg.dataset`. The masks have the same distribution as

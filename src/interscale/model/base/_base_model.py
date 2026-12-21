@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import torch
 from anndata import AnnData
+from lightning.pytorch import LightningDataModule
 from yacs.config import CfgNode as CN
 
 from interscale.data import ModelDataset, inference_graphs
@@ -32,17 +33,31 @@ _OPTIONAL_STATE_PREFIXES = ("pca_",)
 _CKPT_ATTRS = ("var_names", "class_names")
 
 
+def _train_dataset(datamodule: LightningDataModule) -> ModelDataset:
+    datasets = getattr(datamodule, "datasets", None)
+    if datasets is None or datasets.get("train") is None:
+        raise ValueError(
+            f"{type(datamodule).__name__} has no datasets['train']. The model reads its metadata from it when it is "
+            "built, before Lightning calls setup(), so the data module must set it in __init__."
+        )
+    return datasets["train"]
+
+
 class BaseModel(ABC):
     """Abstract class for InterScale models.
 
-    A model is built from a :class:`~interscale.data.ModelDataset` -- normally the training
-    split -- and reads only metadata from it: the feature width, the class names and, for
-    ``WeightedCE``, the per-class training counts. It holds no reference to the data.
+    A model is built from the data module it trains on and reads only metadata from its training
+    split, ``data.datasets["train"]`` (a :class:`~interscale.data.ModelDataset`): the feature width,
+    the ordered gene and class names and, for ``WeightedCE``, the per-class training counts. No
+    graph is loaded. :meth:`train` then trains on that same data module.
 
     Parameters
     ----------
-    dataset
-        The training split, as an InterScale contract dataset.
+    data
+        A :class:`~lightning.pytorch.LightningDataModule` whose ``datasets["train"]`` is set before
+        ``setup()`` (:class:`interscale.data.GraphDataModule` is one), or a
+        :class:`~interscale.data.ModelDataset` alone, for a model that is loaded (:meth:`load`) and
+        not trained.
     cfg
         The run config.
     """
@@ -50,8 +65,10 @@ class BaseModel(ABC):
     local_component: bool = False
     global_component: bool = False
 
-    def __init__(self, dataset: ModelDataset, cfg: CN):
+    def __init__(self, data: LightningDataModule | ModelDataset, cfg: CN):
         self._cfg = cfg
+        self.datamodule = data if isinstance(data, LightningDataModule) else None
+        dataset = data if self.datamodule is None else _train_dataset(data)
 
         self.prediction_task = cfg.dataset.prediction_task
         self.prediction_level = cfg.dataset.prediction_level
@@ -235,21 +252,21 @@ class BaseModel(ABC):
             **save_kwargs,
         )
 
-    def _check_saved_attrs(self, attrs: dict | None, path: str) -> None:
-        """Raise if a checkpoint was written for different genes or classes than ``self``."""
+    def _check_attrs(self, attrs: dict | None, source: str) -> None:
+        """Raise if ``attrs`` (``var_names``, ``class_names``) differ from ``self``'s; a missing one is not checked."""
         for key in _CKPT_ATTRS:
-            saved = (attrs or {}).get(key)  # checkpoints before the attrs were saved have none
-            if saved is not None and list(saved) != list(getattr(self, key) or []):
+            other = (attrs or {}).get(key)  # checkpoints before the attrs were saved have none
+            if other is not None and list(other) != list(getattr(self, key) or []):
                 raise ValueError(
-                    f"{key} of the dataset do not match the ones checkpoint {path} was trained with "
-                    f"(names or order). The checkpoint's input/output columns would be misaligned."
+                    f"{key} of {source} do not match the model's (names or order). "
+                    f"The input/output columns would be misaligned."
                 )
 
     @classmethod
     def load(
         cls,
         dir_path: str,
-        dataset: ModelDataset,
+        dataset: ModelDataset | LightningDataModule,
         cfg: CN,
         model_name: str | None = None,
         local_component: bool | None = None,
@@ -266,9 +283,10 @@ class BaseModel(ABC):
         dir_path
             Path to saved model directory.
         dataset
-            Contract dataset to build the model from, normally the training split. Its
-            ``var_names`` and ``class_names`` must match the ones saved with the checkpoint
-            (checkpoints written before these were saved are not checked).
+            Contract dataset to build the model from, normally the training split, or a data
+            module (see :class:`BaseModel`); the checkpoint holds no data. Its ``var_names`` and
+            ``class_names`` must match the ones saved with the checkpoint (checkpoints written
+            before these were saved are not checked).
         cfg
             Configuration object.
         model_name: str | None
@@ -325,7 +343,7 @@ class BaseModel(ABC):
                 raise FileNotFoundError(f"Model file {model_save_path} not found.")
         checkpoint = torch.load(model_save_path, map_location=map_location)
         state_dict = checkpoint[SAVE_KEYS.MODEL_STATE_DICT_KEY]
-        model._check_saved_attrs(checkpoint.get(SAVE_KEYS.ATTR_DICT_KEY), model_save_path)
+        model._check_attrs(checkpoint.get(SAVE_KEYS.ATTR_DICT_KEY), f"checkpoint {model_save_path}")
 
         # Apply remapping if enabled
         if enable_remapping:

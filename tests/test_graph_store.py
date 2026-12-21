@@ -109,8 +109,8 @@ def test_with_a_graph_store_training_only_opens_it(make_cfg, make_spatial_adata,
     datasets = load_graph_datasets(cfg)
 
     assert steps == ["anndata:load", "geome:graph_datasets", "interscale:data_module"]  # the store opened, no prep
-    model = LocalModel(datasets[0], cfg)
-    model.train(max_epochs=2, datamodule=GraphDataModule.from_cfg(datasets, cfg), enable_progress_bar=False)
+    model = LocalModel(GraphDataModule.from_cfg(datasets, cfg), cfg)
+    model.train(max_epochs=2, enable_progress_bar=False)
     assert model.is_trained_
 
 

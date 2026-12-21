@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 from anndata import AnnData
+from lightning.pytorch import LightningDataModule
 from yacs.config import CfgNode as CN
 
 from interscale.data import ModelDataset
@@ -17,10 +18,10 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
 
     def __init__(
         self,
-        dataset: ModelDataset,
+        data: LightningDataModule | ModelDataset,
         cfg: CN,
     ):
-        super().__init__(dataset, cfg)
+        super().__init__(data, cfg)
         # With dual_decoder, the local and global components each get their own decoder; the
         # container itself never decodes.
         module_cls = DualDecoderCombinedModule if cfg.model.decoder.dual_decoder else CombinedModule

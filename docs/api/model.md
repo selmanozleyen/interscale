@@ -125,11 +125,11 @@ cfg = load_config(cfg_path)
 adata = ad.read_h5ad("your_data.h5ad")
 dm = build_data_module(adata, cfg)
 
-# The model reads its input/output sizes and class names from the training split
-model = interscale.model.CombinedModel(dm.datasets["train"], cfg=cfg)
+# The model reads its input/output sizes and class names from dm's training split, and trains on dm
+model = interscale.model.CombinedModel(dm, cfg=cfg)
 
 # Train the model
-model.train(max_epochs=20, datamodule=dm, early_stopping=True, wandb_use=False)
+model.train(max_epochs=20, early_stopping=True, wandb_use=False)
 
 # Write embeddings, predictions and attention into the AnnData
 result = model.get_model_output(adata)

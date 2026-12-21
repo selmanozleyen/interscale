@@ -111,7 +111,7 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
             sweep_run.summary["resolved_max_seq_len"] = cfg.model.global_component.parameters.max_seq_len
         sweep_run.summary["resolved_model_save"] = cfg.model.save
 
-    model, dm = build_run(cfg, model_type)
+    model = build_run(cfg, model_type)
     print_memory_usage(f"After building the {model_type} run")
 
     # wandb.agent runs every trial of a sweep inside ONE process, so anything still holding CUDA
@@ -135,7 +135,7 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
     # `del exc` at the end of the except block drop the traceback before gc.collect() runs.
     trial_error = None
     try:
-        model.train(max_epochs=cfg.optim.n_epochs, datamodule=dm, early_stopping=cfg.optim.early_stopping)
+        model.train(max_epochs=cfg.optim.n_epochs, early_stopping=cfg.optim.early_stopping)
     except Exception as exc:  # noqa: BLE001 - a trial must not leak its GPU memory whatever it died of
         # format_exc() renders the stack to a STRING, so the full traceback survives in the log
         # while no frame (and so no tensor) stays referenced. Keeping only str(exc) made the
@@ -143,7 +143,7 @@ def main_sweep(cfg_factory, model_type, sweep_goal, sweep_params=None, arms=None
         # collection, not in attention, and nothing in the message said so.
         trial_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
     finally:
-        del model, dm
+        del model
         gc.collect()
         try:
             import torch

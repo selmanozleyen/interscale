@@ -9,11 +9,11 @@ from interscale.tl import set_full_reproducibility
 
 
 def build_run(cfg, model_type: str):
-    """The model and datamodule of a training run: what ``main`` and ``main_sweep`` train."""
+    """The model of a training run, built from its data module: what ``main`` and ``main_sweep`` train."""
     set_full_reproducibility(cfg.optim.seed)  # graph construction may draw (segmentation noise)
     dm = load_data_module(cfg)
     set_full_reproducibility(cfg.optim.seed)  # so the initial weights depend only on optim.seed
-    return MODEL_CLASSES[model_type](dm.datasets["train"], cfg=cfg), dm
+    return MODEL_CLASSES[model_type](dm, cfg=cfg)
 
 
 def main(cfg, model_type):
@@ -32,8 +32,8 @@ def main(cfg, model_type):
         cfg = load_config(cfg)
 
     print(cfg)
-    model, dm = build_run(cfg, model_type)
-    model.train(max_epochs=cfg.optim.n_epochs, datamodule=dm, early_stopping=cfg.optim.early_stopping)
+    model = build_run(cfg, model_type)
+    model.train(max_epochs=cfg.optim.n_epochs, early_stopping=cfg.optim.early_stopping)
 
 
 if __name__ == "__main__":

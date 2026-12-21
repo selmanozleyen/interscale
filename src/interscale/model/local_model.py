@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import torch
 from anndata import AnnData
+from lightning.pytorch import LightningDataModule
 from yacs.config import CfgNode as CN
 
 from interscale.data import ModelDataset
@@ -17,10 +18,10 @@ class LocalModel(NodeMaskingTrainingPlan, BaseModel):
 
     def __init__(
         self,
-        dataset: ModelDataset,
+        data: LightningDataModule | ModelDataset,
         cfg: CN,
     ):
-        super().__init__(dataset, cfg)
+        super().__init__(data, cfg)
         self.module = LocalModule.from_config(
             cfg,
             n_input=self.n_input,
