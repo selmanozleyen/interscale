@@ -52,27 +52,39 @@ MASK_VALUE = -1.0
 MASK_STRATEGIES = ("node", "gene")
 
 
-def sample_node_mask(num_nodes: int, pct: float, generator: torch.Generator | None = None) -> torch.Tensor:
+def sample_node_mask(
+    num_nodes: int, pct: float, generator: torch.Generator | None = None, batch: torch.Tensor | None = None
+) -> torch.Tensor:
     """Draw a per-cell mask: each cell is masked independently with probability ``pct``.
 
     Parameters
     ----------
     num_nodes
-        Number of cells in the graph.
+        Number of cells.
     pct
         Per-cell masking probability.
     generator
-        Optional RNG, for reproducible draws.
+        Optional RNG, for reproducible draws; the mask is made on its device.
+    batch
+        ``[num_nodes]`` graph of each cell, as in a PyG ``Batch`` (graphs are contiguous runs). Without
+        it, the cells are one graph.
 
     Returns
     -------
     torch.Tensor
-        Boolean tensor of shape ``[num_nodes]``. At least one cell is always masked, otherwise
+        Boolean tensor of shape ``[num_nodes]``. At least one cell of every graph is masked, otherwise
         the graph contributes no supervision at all.
     """
-    mask = torch.rand(num_nodes, generator=generator) < pct
-    if not mask.any():
-        mask[torch.randint(num_nodes, (1,), generator=generator)] = True
+    device = None if generator is None else generator.device
+    mask = torch.rand(num_nodes, generator=generator, device=device) < pct
+    if batch is None:
+        batch = torch.zeros(num_nodes, dtype=torch.long, device=mask.device)
+    sizes = torch.bincount(batch)
+    empty = torch.bincount(batch[mask], minlength=len(sizes)) == 0
+    if empty.any():
+        starts = torch.cumsum(sizes, 0) - sizes
+        offset = torch.rand(int(empty.sum()), generator=generator, device=device) * sizes[empty]
+        mask[starts[empty] + offset.long()] = True
     return mask
 
 
@@ -95,7 +107,7 @@ def sample_gene_mask(
     pct
         Per-entry masking probability.
     generator
-        Optional RNG, for reproducible draws.
+        Optional RNG, for reproducible draws; the mask is made on its device.
 
     Returns
     -------
@@ -104,15 +116,33 @@ def sample_gene_mask(
         entry, so every cell contributes to the loss and the per-cell cosine metric is defined
         for all of them.
     """
-    mask = torch.rand(num_nodes, num_genes, generator=generator) < pct
+    device = None if generator is None else generator.device
+    mask = torch.rand(num_nodes, num_genes, generator=generator, device=device) < pct
 
     # Rows that came up all-False would silently drop out of the loss and make per-cell metrics
     # undefined; give each of them exactly one masked gene.
     empty_rows = ~mask.any(dim=1)
     if empty_rows.any():
-        fill = torch.randint(num_genes, (int(empty_rows.sum()),), generator=generator)
+        fill = torch.randint(num_genes, (int(empty_rows.sum()),), generator=generator, device=device)
         mask[empty_rows, fill] = True
     return mask
+
+
+def draw_mask(batch: Batch, mask_strategy: str, pct: float, generator: torch.Generator | None = None) -> Batch:
+    """Write a fresh mask on ``batch``: ``.mask`` ``[N]``, plus ``.gene_mask`` ``[N, G]`` under ``"gene"``.
+
+    ``"node"`` masks each cell with probability ``pct`` (at least one per graph); ``"gene"`` masks each
+    ``(cell, gene)`` entry with probability ``pct`` (at least one per cell), and ``.mask`` is then the
+    row-wise OR of it, so every cell is a supervision target. :func:`apply_mask` reads them.
+    """
+    if mask_strategy not in MASK_STRATEGIES:
+        raise ValueError(f"mask_strategy must be one of {MASK_STRATEGIES}, got {mask_strategy!r}.")
+    if mask_strategy == "gene":
+        batch.gene_mask = sample_gene_mask(batch.num_nodes, batch.x.shape[1], pct, generator)
+        batch.mask = batch.gene_mask.any(dim=1)
+    else:
+        batch.mask = sample_node_mask(batch.num_nodes, pct, generator, batch=batch.batch)
+    return batch
 
 
 def apply_mask(batched_data: Batch, mask_strategy: str = "node"):

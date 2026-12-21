@@ -24,6 +24,9 @@ def get_dataset_cfg(cfg):
     cfg.dataset.layer_key = None  # default: .X
     cfg.dataset.sample_key = []
     cfg.dataset.split_key = "split"
+    # Out of core: a directory of graph stores, one <sample key>.zarr per key, written there from h5ad_data when missing
+    # and read as they are when there (interscale.data.write_graph_stores writes them ahead). None: in memory.
+    cfg.dataset.graph_store = None
 
     cfg.dataset.batch_size = 32
     cfg.dataset.train_size = 0.7

@@ -10,6 +10,32 @@ and this project adheres to [Semantic Versioning][].
 
 ## [Unreleased]
 
+### Changed
+
+- Data preparation is one annchain plan from one AnnData to one geome data module: `interscale.data.preparation(cfg)`
+  (`plan.to_yaml(path)` writes it as a chain file), run by `load_data_module(cfg)`, or `build_data_module(adata, cfg)`
+  on an AnnData in memory. Per sample key: `anndata:load`, `interscale:expressed`, `squidpy:spatial_neighbors_*`,
+  `anndata:sort` (into a graph store with `dataset.graph_store`), `geome:graph_datasets`; then `interscale:data_module`.
+  `load_graph_datasets` and `build_graph_datasets` give that module's datasets.
+- Models are built from the data module they train on, `CombinedModel(dm, cfg)` (also `LocalModel`, `GlobalModel`),
+  and `model.train()` trains on it; passing another data module to `train` raises. The model reads its genes, classes
+  and `WeightedCE` counts from `dm.datasets["train"]`, which must be set before Lightning calls `setup()`. Any
+  `LightningDataModule` that does so and gives PyG batches can be used. A model built from a dataset (what `load`
+  does) is for inference. `train` runs the test split when the data module has a test dataset, whatever
+  `dataset.train_size` and `dataset.val_size` say; it used to test whenever they summed to less than 1.
+- On annchain 0.13 and annchain-core 0.11 (PyPI) instead of git pins of annchain and annchain-anndata. annchain dropped
+  `anndata:add_mask`, so InterScale has its own `interscale:expressed` step.
+
+### Deprecated
+
+- `model.train(datamodule=dm)` on a model built from a dataset, `Model(dm.datasets["train"], cfg)`: build it from the
+  data module, `Model(dm, cfg)`, and call `model.train()`. The old call warns, and raises if the data module's genes or
+  classes differ from the model's.
+- `interscale.tl.remove_zero_expression_cells`: use the `interscale:expressed` step, then `anndata:select`.
+- `GraphAnnDataModule`'s `mask_percentage`, `mask_strategy` and `learning_type` are ignored: the training plan
+  draws the masks on each batch, on its device, from `cfg.dataset`. The masks have the same distribution as
+  before (at least one masked cell per graph), but not the same draws.
+
 ### Added
 
 - Anchor-point / distance-zone analysis of a latent dimension (`interscale.tl.anchors`,
@@ -30,6 +56,20 @@ and this project adheres to [Semantic Versioning][].
   running the granularity/rate ablation.
 
 ### Changed
+
+- Training data comes one of two ways (`interscale.data.load_graph_datasets`), both prepared by one annchain
+  chain of annchain-anndata steps per sample key: drop cells with no expression, build each graph's neighbours,
+  sort each graph into one run of rows. Without `dataset.graph_store`, InterScale reads `dataset.h5ad_data` and
+  runs the chain in memory. With `dataset.graph_store` set to a directory (out of core, set per dataset), it streams
+  one `<sample key>.zarr` per key there (`anndata:sort` with a `target`) and trains from it, reading a store already
+  there as it is; `interscale.data.write_graph_stores` writes them ahead. Graphs are
+  geome `GraphDataset`s in both cases. Breaking: anndata >= 0.14; `dataset.graph_store_dir` and
+  `dataset.graph_store_shard_rows` are removed (old configs raise a `KeyError`), and so are
+  `python -m interscale.preprocess`, `add_graphs` and `docs/preprocessing-spec.md`; `build_graph_datasets`
+  also leaves `obsp[f"{key}_distances"]` in the AnnData.
+- `get_model_output` builds its graphs with geome's `GraphDataset` (`interscale.data.inference_graphs`)
+  and writes outputs back by row position. Breaking: it no longer renames the AnnData's `obs_names` to
+  `"1".."N"`. Cells with no sample-key value get NaN outputs.
 
 - `tl.masking.MASK_VALUE` is now **-1**, was 0. Masked positions must be distinguishable from
   real measurements: ~62% of legnini23's `log1p_norm` entries are already exactly 0 and 648 of

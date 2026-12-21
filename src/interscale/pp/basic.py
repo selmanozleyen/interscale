@@ -20,7 +20,7 @@ def compute_neighborhood_stats(adata, radii, *, library_key: str | None = None, 
 
     for radius in radii:
         # Compute spatial neighbors using Squidpy
-        sq.gr.spatial_neighbors(adata, coord_type="generic", radius=radius, library_key=library_key)
+        sq.gr.spatial_neighbors_radius(adata, radius=radius, library_key=library_key)
 
         # Extract the neighborhood graph
         graph = adata.obsp["spatial_connectivities"]

@@ -10,7 +10,7 @@ from torchmetrics import MetricCollection
 
 from interscale.module.base._base_module import BaseModule
 from interscale.nn import CosineWarmupScheduler
-from interscale.tl.masking import masked_loss
+from interscale.tl.masking import draw_mask, masked_loss
 
 from .losses import BalancedPearsonCorrelationLoss, SCE_EntropyATT_Loss, SCELoss
 
@@ -263,6 +263,9 @@ class TrainingPlan(pl.LightningModule):
         Keyword args to pass to the loss method of the `module`.
         `kl_weight` should not be passed here and is handled automatically.
 
+    mask_seed
+        Seed of the masks: train draws from one generator over the whole run, so every epoch masks
+        anew; val and test restart theirs every epoch, so they mask the same cells each time.
     lr_scheduler: None | Literal["ReduceLROnPlateau", "CosineWarmupScheduler"] = None
         Learning rate scheduler to use. Default is None. CosineWarmupScheduler reduces LR at each step, ReduceLROnPlateau reduces LR with a patience if no improvement is seen.
     """
@@ -276,7 +279,7 @@ class TrainingPlan(pl.LightningModule):
         cross_corr: Literal["gene", "cell"],
         batch_size: int,
         class_weights: np.ndarray | None = None,
-        class_labels: list[str] | None = None,
+        class_names: list[str] | None = None,
         *,
         lr_scheduler: None | Literal["ReduceLROnPlateau", "CosineWarmupScheduler"] = None,
         weight_decay: float = 1e-6,
@@ -284,17 +287,19 @@ class TrainingPlan(pl.LightningModule):
         lr_warmup: int = 0,
         lr_max_epochs: int = 100000,
         patience_in_steps: int = 100000,
+        mask_seed: int = 0,
         **kwargs,
     ):
         super().__init__()
         self.module = module
+        self.mask_seed = mask_seed
         self.prediction_task = prediction_task
         self.prediction_level = prediction_level
         self.loss_type = loss
         self.cross_corr = cross_corr
         self.batch_size = batch_size
         self.class_weights = class_weights
-        self.class_labels = class_labels
+        self.class_names = class_names
         self.weight_decay = weight_decay
         self.lr_scheduler = lr_scheduler
         self.patience_in_steps = patience_in_steps
@@ -319,7 +324,7 @@ class TrainingPlan(pl.LightningModule):
         # graphs fell into batches -- a batch holding one class turns macro-F1 into accuracy.
         masked_metrics = None
         if "classification" in self.prediction_task:
-            metrics = self._setup_classification_metrics(self.module.n_output, self.class_labels)
+            metrics = self._setup_classification_metrics(self.module.n_output, self.class_names)
             self.loss = self._setup_classification_loss(self.loss_type, self.class_weights)
             # Must name a metric that is actually logged -- this is handed to Lightning as the
             # LR-scheduler monitor. "val_f1" never existed; only val_f1_micro/macro/<class> do.
@@ -378,7 +383,7 @@ class TrainingPlan(pl.LightningModule):
             return SCE_EntropyATT_Loss()
 
     @staticmethod
-    def _setup_classification_metrics(num_outputs: int, class_labels: list[str] | None = None):
+    def _setup_classification_metrics(num_outputs: int, class_names: list[str] | None = None):
         metrics = {
             "accuracy": torchmetrics.Accuracy(task="multiclass", num_classes=num_outputs),
             "f1_micro": torchmetrics.F1Score(task="multiclass", num_classes=num_outputs, average="micro"),
@@ -386,7 +391,7 @@ class TrainingPlan(pl.LightningModule):
         }
         # One scalar metric per class (logged as <mode>_f1_<label>, the names used so far). A
         # ModuleDict key may not contain ".", so that one character is replaced.
-        labels = class_labels if class_labels is not None else [str(i) for i in range(num_outputs)]
+        labels = class_names if class_names is not None else [str(i) for i in range(num_outputs)]
         for idx, label in enumerate(labels):
             metrics[f"f1_{str(label).replace('.', '_')}"] = SingleClassF1Score(num_classes=num_outputs, class_idx=idx)
         return MetricCollection(metrics)
@@ -502,6 +507,30 @@ class TrainingPlan(pl.LightningModule):
             self.masked_metrics[f"{mode}_masked"].update(y_pred, y_true, entry_mask)
 
         return loss
+
+    def on_train_start(self):
+        self._train_masks = torch.Generator(self.device).manual_seed(self.mask_seed)
+
+    def on_validation_epoch_start(self):
+        self._eval_masks = torch.Generator(self.device).manual_seed(self.mask_seed + 1)
+
+    def on_test_epoch_start(self):
+        self._eval_masks = torch.Generator(self.device).manual_seed(self.mask_seed + 1)
+
+    def on_after_batch_transfer(self, batch, dataloader_idx):
+        """Mask the batch on its device: train always, val/test for node-level learning (the masked
+        cells are the targets); graph-level val/test get an empty mask (masking is train augmentation).
+        """
+        if self.trainer.predicting:
+            return batch
+        if self.trainer.training:
+            generator = self._train_masks
+        elif self.prediction_level == "node":
+            generator = self._eval_masks
+        else:
+            batch.mask = torch.zeros(batch.num_nodes, dtype=torch.bool, device=batch.x.device)
+            return batch
+        return draw_mask(batch, self.module.mask_strategy, self.module.mask_percentage, generator)
 
     def forward(self, *args, **kwargs):
         """Passthrough to the module's forward method."""
