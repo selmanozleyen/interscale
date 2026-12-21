@@ -7,7 +7,7 @@ import pytest
 import scipy.sparse as sp
 import torch
 import yaml
-from annchain import Plan, PlanError
+from annchain_core import Plan, PlanError
 
 from interscale.data import (
     ConcatGraphDataset,
@@ -104,11 +104,11 @@ def test_with_a_graph_store_training_only_opens_it(make_cfg, make_spatial_adata,
     store = write_graph_stores(make_spatial_adata(), make_cfg(task="regression"), tmp_path)
     cfg = make_cfg(task="regression", extra=["dataset.graph_store", str(store), *epochs])
     steps, plan = [], _build.Plan
-    monkeypatch.setattr(_build, "Plan", lambda inputs, s: steps.extend(x["step"] for x in s) or plan(inputs, s))
+    monkeypatch.setattr(_build, "Plan", lambda i, s, **kw: steps.extend(x["step"] for x in s) or plan(i, s, **kw))
 
     datasets = load_graph_datasets(cfg)
 
-    assert steps == ["anndata:load", "geome:graph_datasets"]  # the one store opened, nothing prepared
+    assert steps == ["anndata:load", "geome:graph_datasets", "interscale:data_module"]  # the store opened, no prep
     model = LocalModel(datasets[0], cfg)
     model.train(max_epochs=2, datamodule=GraphDataModule.from_cfg(datasets, cfg), enable_progress_bar=False)
     assert model.is_trained_
@@ -134,7 +134,9 @@ def test_a_stored_source_drops_empty_cells_in_memory_and_spilled(
         extra += ["dataset.graph_store", str(tmp_path / "s")]
     cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
     loads, plan = [], _build.Plan
-    monkeypatch.setattr(_build, "Plan", lambda i, steps: loads.append(steps[0]) or plan(i, steps))
+    monkeypatch.setattr(
+        _build, "Plan", lambda i, s, **kw: loads.extend(x for x in s if x["step"] == "anndata:load") or plan(i, s, **kw)
+    )
 
     datasets = load_graph_datasets(cfg)
 
@@ -217,19 +219,17 @@ def test_segmentation_noise_is_a_step_of_the_plan(make_cfg, make_spatial_adata, 
 
 @pytest.mark.parametrize("spill", [False, True], ids=["memory", "spill"])
 def test_the_preparation_is_chain_files_of_its_steps(make_cfg, make_spatial_adata, tmp_path, spill):
-    """Each sample key's plan as YAML, loaded and run by annchain alone, gives the graphs training gets."""
+    """The run's plan as YAML, loaded and run by annchain alone, gives the data module training gets."""
     make_spatial_adata().write_h5ad(source := tmp_path / "in.h5ad")
     extra = ["dataset.h5ad_data", str(source)]
     if spill:
         extra += ["dataset.graph_store", str(tmp_path / "s")]
     cfg = make_cfg(sample_key=("sample", "fov"), extra=extra)
-    outs = []
-    for key, plan in zip(cfg.dataset.sample_key, _build.preparation(cfg), strict=True):
-        plan.to_yaml(path := tmp_path / f"{key}.yml")
-        assert [s["step"] for s in yaml.safe_load(path.read_text())["steps"]][-1] == "geome:graph_datasets"
-        outs.append(Plan.load(path).run())
+    _build.preparation(cfg).to_yaml(path := tmp_path / "prep.yml")
+    assert [s["step"] for s in yaml.safe_load(path.read_text())["steps"]][-1] == "interscale:data_module"
+    dm = Plan.load(path).run()["datamodule"]
     shutil.rmtree(tmp_path / "s", ignore_errors=True)  # the reference prepares again
-    _assert_same_graphs(_build._per_split(outs), load_graph_datasets(cfg))
+    _assert_same_graphs(_build._datasets(dm), load_graph_datasets(cfg))
 
 
 def test_only_generic_coordinates_are_supported(make_cfg, make_spatial_adata):
@@ -241,7 +241,7 @@ def test_only_generic_coordinates_are_supported(make_cfg, make_spatial_adata):
 def test_remove_zero_expression_cells_is_deprecated(make_spatial_adata):
     from interscale.tl import remove_zero_expression_cells
 
-    with pytest.warns(FutureWarning, match=r"add_mask \(no values\) and select"):
+    with pytest.warns(FutureWarning, match=r"interscale:expressed step, then anndata:select"):
         remove_zero_expression_cells(make_spatial_adata())
 
 
@@ -256,8 +256,8 @@ def test_a_missing_store_raises(make_cfg, make_spatial_adata, tmp_path, present)
 @pytest.mark.parametrize(
     ("extra", "step", "params"),
     [
-        ([], "squidpy:add_spatial_neighbors_radius", {"radius": 50}),
-        (["dataset.spatial_neigbors_kwargs.radius", None], "squidpy:add_spatial_neighbors_knn", {"n_neighs": 6}),
+        ([], "squidpy:spatial_neighbors_radius", {"radius": 50}),
+        (["dataset.spatial_neigbors_kwargs.radius", None], "squidpy:spatial_neighbors_knn", {"n_neighs": 6}),
     ],
 )
 def test_neighbors_step_follows_the_config(make_cfg, extra, step, params):
@@ -268,4 +268,4 @@ def test_delaunay_picks_the_delaunay_step(make_cfg):
     cfg = make_cfg()
     cfg.defrost()
     cfg.dataset.spatial_neigbors_kwargs.delaunay = True
-    assert _build._neighbors(cfg) == ("squidpy:add_spatial_neighbors_delaunay", {"radius": 50})
+    assert _build._neighbors(cfg) == ("squidpy:spatial_neighbors_delaunay", {"radius": 50})

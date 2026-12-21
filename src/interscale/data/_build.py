@@ -1,14 +1,16 @@
-"""The ``[train, val(, test)]`` datasets of a run: one graph per (sample key, split, sample).
+"""The data of a run: one annchain plan from one AnnData to one geome data module.
 
 Each key of ``cfg.dataset.sample_key`` gives one graph per value of ``[cfg.dataset.split_key, key]``
 (:class:`geome.GraphDataset`); several keys give several sets of graphs, concatenated per split. Neighbours are
-built per graph, on that graph's cells only. Both ways the data comes are prepared by :func:`_chain`, annchain
-steps of annchain-anndata (drop cells with no expression, neighbours, sort each graph into one run of rows):
+built per graph, on that graph's cells only. The plan (:func:`preparation`), per sample key: load, mark the cells with
+expression (``interscale:expressed``), neighbours (``squidpy:spatial_neighbors_*``), sort each graph into one run of
+rows (``anndata:sort``), the key's graphs per split (``geome:graph_datasets``); then one data module over every key's
+graphs (``interscale:data_module``).
 
-- **In memory**: :func:`load_graph_datasets` runs it on ``cfg.dataset.h5ad_data``, :func:`build_graph_datasets`
-  on a given AnnData.
-- **Graph stores**, out of core: with ``cfg.dataset.graph_store`` set, :func:`load_graph_datasets` streams each key's
-  sorted cells into ``<key>.zarr`` there (``anndata:sort`` with a ``target``), or reads the store already there;
+- **In memory**: :func:`load_data_module` runs it on ``cfg.dataset.h5ad_data``, :func:`build_data_module` on a given
+  AnnData.
+- **Graph stores**, out of core: with ``cfg.dataset.graph_store`` set, each key's sorted cells are streamed into
+  ``<key>.zarr`` there (``anndata:sort`` with a ``target``), or the store already there is read as it is;
   :func:`write_graph_stores` writes them ahead, :func:`open_graph_stores` only opens them.
 """
 
@@ -18,10 +20,8 @@ import bisect
 import os
 from pathlib import Path
 
-import annchain_anndata
 import numpy as np
-from annchain import InputPaths, Plan
-from annchain_anndata import add_mask, select
+from annchain_core import InputPaths, Plan
 from anndata import AnnData
 from anndata.acc import A
 from geome import GraphDataset, graph_rows
@@ -34,6 +34,7 @@ STORE_KEY = "spatial"
 #: The obs column marking cells with expression.
 EXPRESSED = "interscale_expressed"
 NOISE_KEY = "interscale_noise"
+SPLITS = ("train", "val", "test")
 _X_FIELD = ("layers", None)
 
 
@@ -51,26 +52,28 @@ def _fields(cfg: CN) -> tuple[list, dict[str, list]]:
 
 
 def _graphs(cfg: CN, key: str, graph: str = STORE_KEY) -> dict:
-    """The step from sample key ``key``'s sorted cells (``sorted``) to its graphs: ``train``, ``val`` and ``test``
-    (None without test cells), geome datasets with the edges ``obsp[f"{graph}_connectivities"]``.
+    """The step from sample key ``key``'s sorted cells (``sorted_<key>``) to its graphs per split (``train_<key>``,
+    ``val_<key>``, ``test_<key>``; None without test cells), with the edges ``obsp[f"{graph}_connectivities"]``.
     """
     x, node_attrs = _fields(cfg)
     y = ["obs", cfg.dataset.prediction_obs] if "classification" in cfg.dataset.prediction_task else None
     by, split_key = [["obs", key]], ["obs", cfg.dataset.split_key]
     edges = ["obsp", f"{graph}_connectivities"]
-    return {"step": "geome:graph_datasets", "inputs": {"adata": "sorted"}, "by": by, "split_key": split_key,
-            "x": x, "edges": edges, "y": y, "node_attrs": node_attrs}  # fmt: skip
+    return {"step": "geome:graph_datasets", "inputs": {"adata": f"sorted_{key}"},
+            "outputs": {s: f"{s}_{key}" for s in SPLITS},
+            "by": by, "split_key": split_key, "x": x, "edges": edges, "y": y, "node_attrs": node_attrs}  # fmt: skip
 
 
-def _per_split(outs: list[dict]) -> list:
-    """``[train, val(, test)]`` of :func:`_graphs`' outputs for every sample key, each split's concatenated."""
-    datasets = []
-    for split in ("train", "val", "test"):
-        per_key = [out[split] for out in outs if out[split] is not None]
-        if split == "test" and len(per_key) == 0:
-            break
-        datasets.append(per_key[0] if len(per_key) == 1 else ConcatGraphDataset(per_key))
-    return datasets
+def _data_module(cfg: CN, num_workers: int = 0) -> dict:
+    """The step from every sample key's graphs per split to one data module (``datamodule``)."""
+    keys = cfg.dataset.sample_key
+    return {"step": "interscale:data_module", "inputs": {s: {k: f"{s}_{k}" for k in keys} for s in SPLITS},
+            "batch_size": int(cfg.dataset.batch_size), "seed": int(cfg.optim.seed), "num_workers": num_workers}  # fmt: skip
+
+
+def _datasets(dm) -> list:
+    """``[train, val(, test)]`` of a data module."""
+    return [dm.datasets[s] for s in SPLITS if s in dm.datasets]
 
 
 class ConcatGraphDataset(ConcatDataset):
@@ -108,21 +111,26 @@ def _neighbors(cfg: CN) -> tuple[str, dict]:
     kwargs.pop("library_key", None)  # the libraries are the graphs
     delaunay, radius, n_neighs = kwargs.pop("delaunay", False), kwargs.pop("radius", None), kwargs.pop("n_neighs", 6)
     if delaunay:
-        return "squidpy:add_spatial_neighbors_delaunay", {"radius": radius, **kwargs}
+        return "squidpy:spatial_neighbors_delaunay", {"radius": radius, **kwargs}
     if radius is not None:
-        return "squidpy:add_spatial_neighbors_radius", {"radius": radius, **kwargs}
-    return "squidpy:add_spatial_neighbors_knn", {"n_neighs": n_neighs, **kwargs}
+        return "squidpy:spatial_neighbors_radius", {"radius": radius, **kwargs}
+    return "squidpy:spatial_neighbors_knn", {"n_neighs": n_neighs, **kwargs}
 
 
 def _add_spatial_neighbors(adata: AnnData, cfg: CN, *, key: str = STORE_KEY, library: list | None = None) -> None:
     """Write ``obsp[f"{key}_connectivities"]`` and ``_distances`` (replacing any there): :func:`_neighbors`'s step,
     one graph per combination of the ``library`` obs columns (``[["obs", column], ...]``) or one over every cell.
     """
-    for kind in ("connectivities", "distances"):
+    kinds = ("connectivities", "distances")
+    for kind in kinds:
         adata.obsp.pop(f"{key}_{kind}", None)
     step, params = _neighbors(cfg)
-    builder = getattr(annchain_anndata, step.removeprefix("squidpy:"))
-    builder(adata, use=["obsm", "spatial"], key=key, library=library or [], mask_obs=None, **params)
+    neighbors = {"step": step, "inputs": {"adata": "adata"}, "use": ["obsm", "spatial"], "key": key,
+                 "library": library or [], **params}  # fmt: skip
+    returns = {"adata": [["obsp", f"{key}_{kind}"] for kind in kinds]}
+    built = Plan({"adata": adata}, [neighbors], returns=returns).run()["adata"]
+    for kind in kinds:
+        adata.obsp[f"{key}_{kind}"] = built.obsp[f"{key}_{kind}"]
 
 
 def _chain(
@@ -135,17 +143,19 @@ def _chain(
     overwrite: bool = False,
     adata: str = "adata",
 ) -> list[dict]:
-    """The annchain steps from the AnnData named ``adata`` in the plan to sample key ``key``'s graphs, in memory or in ``target``.
+    """The steps from the AnnData named ``adata`` in the plan to sample key ``key``'s sorted cells (``sorted_<key>``),
+    in memory or in ``target``.
 
     Neighbours are built within each ``[split_key, key]`` value (``obsp[f"{graph}_connectivities"]``), then the cells
     are sorted so each value is one contiguous run of rows: in memory, or streamed into the zarr store ``target``
-    (replacing one there only with ``overwrite``) and read back backed. With ``expressed_only`` the cells with no expression (``EXPRESSED`` false) are in no graph and left out.
+    (replacing one there only with ``overwrite``) and read back backed. With ``expressed_only`` the cells with no
+    expression (``EXPRESSED`` false) are in no graph and left out.
     """
     by = [["obs", cfg.dataset.split_key], ["obs", key]]
     mask = ["obs", EXPRESSED] if expressed_only else None
     step, params = _neighbors(cfg)
     neighbors = {"use": ["obsm", "spatial"], "key": graph, "library": by, "mask_obs": mask, **params}
-    sort = {"inputs": {"adata": adata}, "by": by, "mask": mask}
+    sort = {"inputs": {"adata": adata}, "outputs": {"sorted": f"sorted_{key}"}, "by": by, "mask": mask}
     if target is not None:
         sort["target"] = {"path": str(target), "overwrite": overwrite}
     return [
@@ -160,9 +170,11 @@ def load_training_adata(cfg: CN) -> AnnData:
     """
     import scanpy as sc
 
+    from interscale._steps import expressed_rows
+
     adata = sc.read_h5ad(cfg.dataset.h5ad_data)
-    add_mask(adata, use=_X_FIELD, out=["obs", EXPRESSED])
-    adata = select(adata, mask=["obs", EXPRESSED])
+    adata.obs[EXPRESSED] = expressed_rows(adata.X)
+    adata = adata[adata.obs[EXPRESSED].to_numpy()].copy()
     if cfg.dataset.segmentation_robustness is not None:
         from interscale.pp.segmentation_noise import apply_segmentation_noise
 
@@ -173,60 +185,61 @@ def load_training_adata(cfg: CN) -> AnnData:
     return adata
 
 
-def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
-    """The ``[train, val(, test)]`` datasets of an in-memory AnnData, every cell kept.
+def build_data_module(adata: AnnData, cfg: CN, num_workers: int = 0):
+    """The data module of an in-memory AnnData, every cell kept; ``adata`` is left as it was.
 
-    Per sample key, :func:`_chain` adds that key's graphs to ``adata`` (``obsp[f"{key}_connectivities"]`` and
-    ``_distances``, replacing any there) and sorts a copy of the cells: 1 + n_keys copies at the peak.
+    One plan: per sample key, :func:`_chain` builds that key's graphs (``obsp[f"{key}_connectivities"]``) and sorts a
+    copy of the cells (1 + n_keys copies at the peak), then :func:`_graphs`; then :func:`_data_module`.
     """
-    outs = []
+    steps = []
     for key in cfg.dataset.sample_key:
-        for kind in ("connectivities", "distances"):  # annchain refuses to overwrite; rebuilding replaces them
-            adata.obsp.pop(f"{key}_{kind}", None)
-        steps = [*_chain(cfg, key, expressed_only=False, graph=key), _graphs(cfg, key, graph=key)]
-        outs.append(Plan({"adata": adata}, steps).run())
-    return _per_split(outs)
+        steps += [*_chain(cfg, key, expressed_only=False, graph=key), _graphs(cfg, key, graph=key)]
+    plan = Plan({"adata": adata}, [*steps, _data_module(cfg, num_workers)], returns={"datamodule": None})
+    return plan.run()["datamodule"]
+
+
+def build_graph_datasets(adata: AnnData, cfg: CN) -> list:
+    """``[train, val(, test)]`` of :func:`build_data_module`."""
+    return _datasets(build_data_module(adata, cfg))
 
 
 def _prepare(source: str | os.PathLike, cfg: CN, key: str, store: Path | None = None, **kw) -> list[dict]:
-    """Preprocessing, the steps from a stored AnnData to sample key ``key``'s graphs: load, mark the cells with
-    expression, :func:`_chain` (neighbours, sort; the cells with no expression dropped), in memory or into ``store``.
-    Into a store, a zarr source's features are streamed a block of rows at a time, never read whole.
+    """Preprocessing, the steps from a stored AnnData (``source``) to sample key ``key``'s sorted cells: load, mark the
+    cells with expression, :func:`_chain` (neighbours, sort; the cells with no expression dropped), in memory or into
+    ``store``. Into a store, a zarr source's features are streamed a block of rows at a time, never read whole.
     """
     noise = cfg.dataset.segmentation_robustness
     streamed = store is not None and Path(source).is_dir() and noise is None  # noise changes X in memory
     backed = [list(f) for f in dict.fromkeys([_X_FIELD, _x_field(cfg)])] if streamed else []
+    adata = f"adata_{key}"
     steps = [
-        {"step": "anndata:load", "inputs": {"source": "source"}, "backed": backed},
-        {"step": "anndata:add_mask", "inputs": {"adata": "adata"}, "use": _X_FIELD, "out": ["obs", EXPRESSED]},
+        {"step": "anndata:load", "inputs": {"source": "source"}, "outputs": {"adata": adata}, "backed": backed},
+        {"step": "interscale:expressed", "inputs": {"adata": adata}, "use": _X_FIELD, "out": ["obs", EXPRESSED]},
     ]
     if noise is not None:  # over the expressed cells, with one graph over all of them, as load_training_adata
         step, params = _neighbors(cfg)
-        neighbors = {"use": ["obsm", "spatial"], "key": NOISE_KEY, **params}
+        selected, noisy = f"selected_{key}", f"noisy_{key}"
         node_fraction, overflow_fraction = noise
         steps += [
-            {"step": "anndata:select", "inputs": {"adata": "adata"}, "mask": ["obs", EXPRESSED]},
-            {"step": step, "inputs": {"adata": "selected"}, **neighbors},
-            {"step": "interscale:segmentation_noise", "inputs": {"adata": "selected"},
+            {"step": "anndata:select", "inputs": {"adata": adata}, "outputs": {"selected": selected},
+             "mask": ["obs", EXPRESSED]},
+            {"step": step, "inputs": {"adata": selected}, "use": ["obsm", "spatial"], "key": NOISE_KEY, **params},
+            {"step": "interscale:segmentation_noise", "inputs": {"adata": selected}, "outputs": {"noisy": noisy},
              "node_fraction": node_fraction, "overflow_fraction": overflow_fraction,
              "graph": ["obsp", f"{NOISE_KEY}_connectivities"]},
         ]  # fmt: skip
-    return [*steps, *_chain(cfg, key, store, expressed_only=True, adata="adata" if noise is None else "noisy", **kw)]
+        adata = noisy
+    return [*steps, *_chain(cfg, key, store, expressed_only=True, adata=adata, **kw)]
 
 
-def _load_store(cfg: CN) -> dict:
-    """The step reading a graph store as :func:`_prepare` leaves it (``sorted``): obs, and the arrays the graphs read,
-    backed.
+def _load_store(cfg: CN, key: str) -> dict:
+    """The step reading sample key ``key``'s graph store (the input ``store_<key>``) as :func:`_prepare` leaves it
+    (``sorted_<key>``): obs, and the arrays the graphs read, backed.
     """
     x, node_attrs = _fields(cfg)
     arrays = [x, ["obsp", f"{STORE_KEY}_connectivities"], *node_attrs.values()]
-    load = {"step": "anndata:load", "inputs": {"source": "source"}, "outputs": {"adata": "sorted"}}
+    load = {"step": "anndata:load", "inputs": {"source": f"store_{key}"}, "outputs": {"adata": f"sorted_{key}"}}
     return {**load, "fields": [["obs"], *arrays], "backed": arrays}
-
-
-def _run(source: str | os.PathLike, steps: list[dict]) -> dict:
-    """The outputs of the last of ``steps``, run on the stored AnnData ``source``."""
-    return Plan({"source": InputPaths(source)}, steps).run()
 
 
 def write_graph_stores(
@@ -241,26 +254,21 @@ def write_graph_stores(
 
     ``source`` is an AnnData, every cell kept and left as it was, or a stored one (a path, read once per key), whose
     cells with no expression are dropped, as :func:`load_graph_datasets` drops them (:func:`_prepare`). Each store is
-    written by ``anndata:sort`` with a ``target``.
+    written by ``anndata:sort`` with a ``target``, with its graphs as ``obsp["spatial_connectivities"]``: one plan per
+    key, since every store's graphs have that one name.
     """
-    path, keys = Path(path), cfg.dataset.sample_key
-    if not isinstance(source, AnnData):
-        for key in keys:
-            _run(source, _prepare(source, cfg, key, path / f"{key}.zarr", overwrite=overwrite))
-        return path
-    # every store's graphs are STORE_KEY's of ``source``: its own are set aside while each key's are built
-    graphs = [f"{STORE_KEY}_connectivities", f"{STORE_KEY}_distances"]
-    saved = {k: source.obsp.pop(k) for k in graphs if k in source.obsp}
-    try:
-        for key in keys:
-            for k in graphs:
-                source.obsp.pop(k, None)
-            steps = _chain(cfg, key, path / f"{key}.zarr", expressed_only=False, overwrite=overwrite)
-            Plan({"adata": source}, steps).run()
-    finally:
-        for k in graphs:
-            source.obsp.pop(k, None)
-        source.obsp.update(saved)
+    path = Path(path)
+    for key in cfg.dataset.sample_key:
+        target = path / f"{key}.zarr"
+        if isinstance(source, AnnData):  # graphs of its own under the store's name are left out of the store
+            own = [["obsp", k] for k in (f"{STORE_KEY}_connectivities", f"{STORE_KEY}_distances") if k in source.obsp]
+            drop = [{"step": "anndata:select_fields", "inputs": {"adata": "adata"}, "drop": own}] if own else []
+            chain = _chain(
+                cfg, key, target, expressed_only=False, overwrite=overwrite, adata="selected" if own else "adata"
+            )
+            Plan({"adata": source}, [*drop, *chain]).run()
+        else:
+            Plan({"source": InputPaths(source)}, _prepare(source, cfg, key, target, overwrite=overwrite)).run()
     return path
 
 
@@ -296,33 +304,43 @@ def open_graph_stores(path: str | os.PathLike, cfg: CN) -> list:
     path, keys = Path(path), cfg.dataset.sample_key
     if missing := [str(path / f"{key}.zarr") for key in keys if not (path / f"{key}.zarr").exists()]:
         raise FileNotFoundError(f"no graph store {missing}: write_graph_stores writes one per sample key.")
-    return _per_split([_run(path / f"{key}.zarr", [_load_store(cfg), _graphs(cfg, key)]) for key in keys])
+    inputs = {f"store_{key}": InputPaths(path / f"{key}.zarr") for key in keys}
+    steps = [step for key in keys for step in (_load_store(cfg, key), _graphs(cfg, key))]
+    plan = Plan(inputs, [*steps, _data_module(cfg)], returns={"datamodule": None})
+    return _datasets(plan.run()["datamodule"])
 
 
-def load_graph_datasets(cfg: CN) -> list:
-    """The ``[train, val(, test)]`` datasets of a run: the outputs of :func:`preparation`'s plans, concatenated per
-    split.
-    """
-    return _per_split([plan.run() for plan in preparation(cfg)])
+def preparation(cfg: CN, num_workers: int = 0) -> Plan:
+    """The data preparation of a run as one annchain plan, from ``cfg.dataset.h5ad_data`` (``source``) to one data
+    module (``datamodule``, :func:`_data_module`). ``plan.to_yaml(path)`` writes it as a chain file of its steps.
 
+    The dataset's config says which steps, per sample key:
 
-def preparation(cfg: CN) -> list[Plan]:
-    """The data preparation of a run: one annchain plan per sample key, ending in that key's graphs (:func:`_graphs`,
-    geome's ``geome:graph_datasets``). ``plan.to_yaml(path)`` writes one as a chain file of its steps.
-
-    The dataset's config says which steps:
-
-    - ``cfg.dataset.graph_store`` unset: :func:`_prepare` on ``cfg.dataset.h5ad_data`` in memory;
-    - set, out of core: :func:`_prepare` into ``<key>.zarr`` there, or, if that store is already there,
+    - ``cfg.dataset.graph_store`` unset: :func:`_prepare` in memory;
+    - set, out of core: :func:`_prepare` into ``<key>.zarr`` there, or, if that store is already there (``store_<key>``),
       :func:`_load_store`, which reads it as it is.
+
+    then the key's graphs (:func:`_graphs`, geome's ``geome:graph_datasets``).
     """
-    plans = []
+    inputs, steps = {}, []
     for key in cfg.dataset.sample_key:
         store = None if cfg.dataset.graph_store is None else Path(cfg.dataset.graph_store) / f"{key}.zarr"
         if store is not None and store.exists():
             print(f"Reading {store} as it is (delete it to write it again)")
-            src, steps = store, [_load_store(cfg)]
+            inputs[f"store_{key}"] = InputPaths(store)
+            steps.append(_load_store(cfg, key))
         else:
-            src, steps = cfg.dataset.h5ad_data, _prepare(cfg.dataset.h5ad_data, cfg, key, store)
-        plans.append(Plan({"source": InputPaths(src)}, [*steps, _graphs(cfg, key)]))
-    return plans
+            inputs["source"] = InputPaths(cfg.dataset.h5ad_data)
+            steps += _prepare(cfg.dataset.h5ad_data, cfg, key, store)
+        steps.append(_graphs(cfg, key))
+    return Plan(inputs, [*steps, _data_module(cfg, num_workers)], returns={"datamodule": None})
+
+
+def load_data_module(cfg: CN, num_workers: int = 0):
+    """The data module of a run: :func:`preparation`'s plan, run."""
+    return preparation(cfg, num_workers).run()["datamodule"]
+
+
+def load_graph_datasets(cfg: CN) -> list:
+    """``[train, val(, test)]`` of :func:`load_data_module`."""
+    return _datasets(load_data_module(cfg))

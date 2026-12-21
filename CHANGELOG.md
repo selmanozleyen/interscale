@@ -10,9 +10,19 @@ and this project adheres to [Semantic Versioning][].
 
 ## [Unreleased]
 
+### Changed
+
+- Data preparation is one annchain plan from one AnnData to one geome data module: `interscale.data.preparation(cfg)`
+  (`plan.to_yaml(path)` writes it as a chain file), run by `load_data_module(cfg)`, or `build_data_module(adata, cfg)`
+  on an AnnData in memory. Per sample key: `anndata:load`, `interscale:expressed`, `squidpy:spatial_neighbors_*`,
+  `anndata:sort` (into a graph store with `dataset.graph_store`), `geome:graph_datasets`; then `interscale:data_module`.
+  `load_graph_datasets` and `build_graph_datasets` give that module's datasets.
+- On annchain 0.13 and annchain-core 0.11 (PyPI) instead of git pins of annchain and annchain-anndata. annchain dropped
+  `anndata:add_mask`, so InterScale has its own `interscale:expressed` step.
+
 ### Deprecated
 
-- `interscale.tl.remove_zero_expression_cells`: use `annchain_anndata.add_mask` without `values`, then `select`.
+- `interscale.tl.remove_zero_expression_cells`: use the `interscale:expressed` step, then `anndata:select`.
 - `GraphAnnDataModule`'s `mask_percentage`, `mask_strategy` and `learning_type` are ignored: the training plan
   draws the masks on each batch, on its device, from `cfg.dataset`. The masks have the same distribution as
   before (at least one masked cell per graph), but not the same draws.

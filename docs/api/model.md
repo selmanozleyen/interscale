@@ -30,9 +30,9 @@ This is the main model class that can be used to define, train, and evaluate the
 
 Models are built from, and trained on, :class:`torch_geometric.data.Dataset` subclasses that follow a small contract: one graph per sample/window with `x [N, G]`, `edge_index` and, for classification, a one-hot `y [N, C]`, plus `var_names`, `class_names` and `label_counts()` as metadata. Training uses geome's `GraphDataset`, from one of two sources:
 
-Both are prepared by one [annchain](https://github.com/theislab/annchain) chain per sample key, of [annchain-anndata](https://github.com/theislab/annchain-anndata) steps: `anndata:add_mask` without `values` (cells with no expression), `squidpy:add_spatial_neighbors_radius` (or `_knn`, `_delaunay`: each graph's neighbours, built on its own cells) and `anndata:sort` (each graph one contiguous run of rows).
+Both are prepared by one [annchain](https://github.com/theislab/annchain) plan, from one AnnData to one data module (`interscale.data.preparation(cfg)`; `plan.to_yaml(path)` writes it as a chain file). Per sample key: `anndata:load`, `interscale:expressed` (cells with expression), `squidpy:spatial_neighbors_radius` (or `_knn`, `_delaunay`: each graph's neighbours, built on its own cells), `anndata:sort` (each graph one contiguous run of rows) and `geome:graph_datasets` (the key's graphs per split); then `interscale:data_module` (every key's graphs per split, in one geome data module).
 
-- **In memory**: `load_graph_datasets` reads `dataset.h5ad_data` and runs the chain in memory; `build_graph_datasets` runs it on an AnnData you have. With `dataset.segmentation_robustness`, `load_training_adata` applies the noise first.
+- **In memory**: `load_data_module` reads `dataset.h5ad_data` and runs the plan in memory; `build_data_module` runs it on an AnnData you have. With `dataset.segmentation_robustness`, `load_training_adata` applies the noise first.
 - **Graph stores**: one `<sample key>.zarr` per key, written by `write_graph_stores`, whose last step is `anndata:sort` with a `target`: the cells are streamed into the store a block of rows at a time. Set `dataset.graph_store` to a directory for a dataset to be prepared out of core: training writes the stores missing there from `dataset.h5ad_data` and reads the ones already there as they are, so delete them after changing the data or the graph settings. Without it, the dataset is prepared in memory.
 
 ```{eval-rst}
@@ -45,6 +45,9 @@ Both are prepared by one [annchain](https://github.com/theislab/annchain) chain 
     data.ModelDataset
     data.InMemoryGraphDataset
     data.ConcatGraphDataset
+    data.preparation
+    data.load_data_module
+    data.build_data_module
     data.load_training_adata
     data.build_graph_datasets
     data.inference_graphs
@@ -113,20 +116,17 @@ Two combined modules are available. `DualDecoderCombinedModule` is the default a
 import anndata as ad
 import interscale
 from interscale.config import load_config
-from interscale.data import build_graph_datasets
-from interscale.data import GraphDataModule
+from interscale.data import build_data_module
 
 # Load your model and training configurations
 cfg = load_config(cfg_path)
 
-# Load your data and build one graph per sample, split into train / val (/ test)
+# One AnnData in, one data module out: one graph per sample, split into train / val (/ test)
 adata = ad.read_h5ad("your_data.h5ad")
-datasets = build_graph_datasets(adata, cfg)
+dm = build_data_module(adata, cfg)
 
 # The model reads its input/output sizes and class names from the training split
-model = interscale.model.CombinedModel(datasets[0], cfg=cfg)
-
-dm = GraphDataModule.from_cfg(datasets, cfg)
+model = interscale.model.CombinedModel(dm.datasets["train"], cfg=cfg)
 
 # Train the model
 model.train(max_epochs=20, datamodule=dm, early_stopping=True, wandb_use=False)

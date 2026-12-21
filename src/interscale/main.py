@@ -3,7 +3,7 @@ from pathlib import Path
 
 from interscale.config import load_config
 from interscale.config.cli import add_config_args, print_registry, resolve_cfg_from_args
-from interscale.data import GraphDataModule, load_graph_datasets
+from interscale.data import load_data_module
 from interscale.model import MODEL_CLASSES
 from interscale.tl import set_full_reproducibility
 
@@ -11,10 +11,9 @@ from interscale.tl import set_full_reproducibility
 def build_run(cfg, model_type: str):
     """The model and datamodule of a training run: what ``main`` and ``main_sweep`` train."""
     set_full_reproducibility(cfg.optim.seed)  # graph construction may draw (segmentation noise)
-    datasets = load_graph_datasets(cfg)
+    dm = load_data_module(cfg)
     set_full_reproducibility(cfg.optim.seed)  # so the initial weights depend only on optim.seed
-    model = MODEL_CLASSES[model_type](datasets[0], cfg=cfg)
-    return model, GraphDataModule.from_cfg(datasets, cfg)
+    return MODEL_CLASSES[model_type](dm.datasets["train"], cfg=cfg), dm
 
 
 def main(cfg, model_type):
