@@ -5,6 +5,8 @@ import numpy as np
 import torch
 from sklearn.decomposition import NMF, PCA
 
+from interscale.tl.nan_check import nan_check
+
 from ._base_module import BaseModule
 
 
@@ -315,16 +317,16 @@ class GlobalModule(BaseModule):
         assert embedding.shape == (batch_masked.x.shape[0], self.n_embed), (
             f"Mismatch: embedding.shape: {embedding.shape}, batch_masked.x.shape: {batch_masked.x.shape}"
         )
-        assert not torch.any(torch.isnan(embedding)), "embedding contains NaN values"
+        nan_check("embedding", embedding)
 
         padded_emb, src_padding_mask, pad_index_nodes, attention_mask = self.common_step_local_to_global(
             batch_masked, embedding
         )
-        assert not torch.any(torch.isnan(padded_emb)), "padded_emb contains NaN values"
+        nan_check("padded_emb", padded_emb)
 
         global_embedding, src_padding_mask, attn_matrix = self.forward(padded_emb, src_padding_mask, attention_mask)
         # global_embedding, src_padding_mask = self.forward(padded_emb, src_padding_mask, attention_mask)
-        assert not torch.any(torch.isnan(global_embedding)), "global_embedding contains NaN values"
+        nan_check("global_embedding", global_embedding)
 
         y_pred = self.predict(global_embedding, src_padding_mask, prediction_level)
 
@@ -343,8 +345,8 @@ class GlobalModule(BaseModule):
                 y_pred, y_true = y_pred[keep], y_true[keep]
 
         assert len(y_pred) == len(y_true), "y_pred and y_true are not consistent"
-        assert not torch.any(torch.isnan(y_pred)), "y_pred contains NaN values"
-        assert not torch.any(torch.isnan(y_true)), "y_true contains NaN values"
+        nan_check("y_pred", y_pred)
+        nan_check("y_true", y_true)
 
         return None, global_embedding, y_pred, y_true, attn_matrix, entry_mask
 

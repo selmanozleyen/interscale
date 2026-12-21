@@ -11,6 +11,7 @@ from torchmetrics import MetricCollection
 from interscale.module.base._base_module import BaseModule
 from interscale.nn import CosineWarmupScheduler
 from interscale.tl.masking import masked_loss
+from interscale.tl.nan_check import check_nans
 
 from .losses import BalancedPearsonCorrelationLoss, SCE_EntropyATT_Loss, SCELoss
 
@@ -553,6 +554,16 @@ class TrainingPlan(pl.LightningModule):
         )
 
         return loss
+
+    # The modules queue their NaN checks on the GPU (tl.nan_check); read them once an epoch.
+    def on_train_epoch_end(self):
+        check_nans()
+
+    def on_validation_epoch_end(self):
+        check_nans()
+
+    def on_test_epoch_end(self):
+        check_nans()
 
     def training_step(self, batch):
         """Training step for the model.

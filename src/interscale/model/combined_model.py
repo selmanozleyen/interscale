@@ -6,6 +6,7 @@ from yacs.config import CfgNode as CN
 from interscale.model.base._base_model import BaseModel
 from interscale.module import CombinedModule, DualDecoderCombinedModule
 from interscale.tl import prepare_a2d_dataset
+from interscale.tl.nan_check import check_nans
 from interscale.train import NodeMaskingTrainingPlan
 
 
@@ -157,4 +158,5 @@ class CombinedModel(NodeMaskingTrainingPlan, BaseModel):
             cls_token_vertical=cls_token_vertical,
         )
 
+        check_nans()
         return adata

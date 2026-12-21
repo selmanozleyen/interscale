@@ -7,6 +7,7 @@ from yacs.config import CfgNode as CN
 from interscale.model.base._base_model import BaseModel
 from interscale.module.base import LocalModule
 from interscale.tl.geome_utils import prepare_a2d_dataset
+from interscale.tl.nan_check import check_nans
 from interscale.train._training import NodeMaskingTrainingPlan
 
 
@@ -89,4 +90,5 @@ class LocalModel(NodeMaskingTrainingPlan, BaseModel):
             y_pred_local_df=y_pred_df,
         )
 
+        check_nans()
         return adata

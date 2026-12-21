@@ -9,6 +9,7 @@ from interscale.tl import (
     create_transformer_attention_mask_from_edges,
     pad_batch,
 )
+from interscale.tl.nan_check import nan_check
 
 
 class TransformerNodeEncoderHook(GlobalModule):
@@ -141,7 +142,7 @@ class TransformerNodeEncoderHook(GlobalModule):
         )  # append cls embedding at the end of the sequence
         # normalize input
         padded_h_node = self.norm_input(padded_h_node)
-        assert not torch.any(torch.isnan(padded_h_node)), "normalized padded_h_node contains NaN values"
+        nan_check("normalized padded_h_node", padded_h_node)
 
         zeros = src_padding_mask.data.new(src_padding_mask.size(0), 1).fill_(0)
         src_padding_mask = torch.cat([src_padding_mask, zeros], dim=1)

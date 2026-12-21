@@ -8,6 +8,7 @@ from yacs.config import CfgNode as CN
 from interscale.model.base._base_model import BaseModel
 from interscale.module.base import GlobalModule
 from interscale.tl import SelfAttentionRelevance, prepare_a2d_dataset
+from interscale.tl.nan_check import check_nans
 from interscale.train._training import NodeMaskingTrainingPlan
 
 
@@ -131,4 +132,5 @@ class GlobalModel(NodeMaskingTrainingPlan, BaseModel):
             cls_token_vertical=cls_token_vertical,
         )
 
+        check_nans()
         return adata

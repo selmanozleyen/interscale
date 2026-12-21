@@ -5,6 +5,7 @@ from yacs.config import CfgNode as CN
 
 from interscale.module.base import BaseModule, GlobalModule, LocalModule
 from interscale.tl.masking import masked_loss
+from interscale.tl.nan_check import nan_check
 
 
 class DualDecoderCombinedModule(BaseModule):
@@ -124,11 +125,11 @@ class DualDecoderCombinedModule(BaseModule):
         padded_emb, src_padding_mask, pad_index_nodes, attention_mask = self.global_module.common_step_local_to_global(
             batch_masked, local_embedding
         )
-        assert not torch.any(torch.isnan(padded_emb)), "padded_emb contains NaN values"
+        nan_check("padded_emb", padded_emb)
         global_embedding, src_padding_mask, attn = self.global_module.forward(
             padded_emb, src_padding_mask, attention_mask
         )
-        assert not torch.any(torch.isnan(global_embedding)), "global_embedding contains NaN values"
+        nan_check("global_embedding", global_embedding)
 
         return local_embedding, global_embedding, src_padding_mask, pad_index_nodes, attention_mask, attn
 
@@ -191,8 +192,8 @@ class DualDecoderCombinedModule(BaseModule):
             raise ValueError(f"Invalid prediction level: {prediction_level}")
 
         assert len(y_pred_combined) == len(y_true_combined), "y_pred and y_true are not consistent"
-        assert not torch.any(torch.isnan(y_pred_combined)), "y_pred contains NaN values"
-        assert not torch.any(torch.isnan(y_true_combined)), "y_true contains NaN values"
+        nan_check("y_pred", y_pred_combined)
+        nan_check("y_true", y_true_combined)
 
         return local_embedding, global_embedding, y_pred_combined, y_true_combined, attn, entry_mask_combined
 
