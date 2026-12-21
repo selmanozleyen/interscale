@@ -206,5 +206,7 @@ class GraphAnnDataModule(pl.LightningDataModule):
             shuffle=shuffle,
             batch_size=self.batch_size,
             num_workers=self.num_workers,
+            # Page-locked batches: the copy to the GPU runs at full bus speed and asynchronously.
+            pin_memory=torch.cuda.is_available(),
             **kwargs,
         )
